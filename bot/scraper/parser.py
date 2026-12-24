@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from urllib.parse import urlparse
+
+from bs4 import BeautifulSoup
+
+from bot.scraper.client import normalize_url
+
+
+def _make_soup(html: str) -> BeautifulSoup:
+    try:
+        return BeautifulSoup(html, "lxml")
+    except Exception:
+        return BeautifulSoup(html, "html.parser")
+
+
+def _clean_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+@dataclass(frozen=True)
+class MovieItem:
+    title: str
+    url: str
+    thumbnail: str = ""
+
+
+@dataclass(frozen=True)
+class CategoryItem:
+    name: str
+    url: str
+
+
+@dataclass
+class HomeData:
+    popular: list[MovieItem] = field(default_factory=list)
+    latest: list[MovieItem] = field(default_factory=list)
+    categories: list[CategoryItem] = field(default_factory=list)
+
+
+@dataclass
+class CategoryPage:
+    title: str
+    movies: list[MovieItem] = field(default_factory=list)
+    page_info: str = ""
+    prev_page_url: str | None = None
+    next_page_url: str | None = None
+
+
+@dataclass(frozen=True)
+class ActionLink:
+    label: str
+    url: str
+    is_direct_link: bool = False
+
+
+@dataclass
+class MovieDetail:
+    title: str
+    poster_url: str = ""
+    info: dict[str, str] = field(default_factory=dict)
+    actions: list[ActionLink] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class FinalLink:
+    label: str
+    url: str
+
+
+def parse_home(html: str, base_url: str) -> HomeData:
+    """Parse homepage into Popular Movies, Latest Updated Movies, and Categories."""
+    soup = _make_soup(html)
+    data = HomeData()
+
+    # 1. Most Popular Movies (<div class="Let">)
+    for div in soup.select("div.Let"):
+        a = div.find("a", href=True)
+        if not a:
+            continue
+        title = _clean_text(a.get_text(" ", strip=True))
+        href = normalize_url(a["href"], base_url)
+        if not title or "/movie/" not in href:
+            continue
+        img = a.find("img", src=True)
+        thumb = normalize_url(img["src"], base_url, rewrite_host=False) if img else ""
+        data.popular.append(MovieItem(title=title, url=href, thumbnail=thumb))
+
+    # 2. Latest Updated Movies (<div class="Fmvideo">)
+    for div in soup.select("div.Fmvideo"):
+        a = div.find("a", href=True)
+        if not a:
+            continue
+        href_raw = a["href"].strip()
+        if "movie/" not in href_raw:
+            continue
+        title = _clean_text(a.get_text(" ", strip=True))
+        if not title:
+            continue
+        href = normalize_url(href_raw, base_url)
+        data.latest.append(MovieItem(title=title, url=href))
+
+    # 3. Categories (<div class="Bolly">)
+    for div in soup.select("div.Bolly"):
+        a = div.find("a", href=True)
+        if not a:
+            continue
+        href_raw = a["href"].strip()
+        if "category/" not in href_raw:
+            continue
+        name = _clean_text(a.get_text(" ", strip=True))
+        if not name:
+            continue
+        href = normalize_url(href_raw, base_url)
+        data.categories.append(CategoryItem(name=name, url=href))
+
+    return data
+
+
+def parse_category(html: str, base_url: str) -> CategoryPage:
+    """Parse a category listing page into movies and pagination links."""
+    soup = _make_soup(html)
+
+    header = soup.select_one("div.Robiul")
+    title = _clean_text(header.get_text(" ", strip=True)) if header else "Category"
+
+    movies: list[MovieItem] = []
+    for div in soup.select("div.L, div.Fmvideo, div.Let"):
+        a = div.find("a", href=True)
+        if not a:
+            continue
+        href_raw = a["href"].strip()
+        if "/movie/" not in href_raw and not href_raw.startswith("movie/"):
+            continue
+        movie_title = _clean_text(a.get_text(" ", strip=True))
+        if not movie_title:
+            continue
+        movies.append(MovieItem(title=movie_title, url=normalize_url(href_raw, base_url)))
+
+    prev_url: str | None = None
+    next_url: str | None = None
+    page_info = ""
+
+    for a in soup.find_all("a", href=True):
+        txt = _clean_text(a.get_text(" ", strip=True)).lower()
+        href_raw = a["href"].strip()
+        if not href_raw:
+            continue
+        if "next page" in txt or txt.startswith("next"):
+            next_url = normalize_url(href_raw, base_url)
+        elif "prev page" in txt or "previous" in txt or txt.startswith("prev"):
+            prev_url = normalize_url(href_raw, base_url)
+
+    for div in soup.find_all("div"):
+        txt = _clean_text(div.get_text(" ", strip=True))
+        match = re.search(r"Page\s+\d+\s+of\s+\d+", txt, re.IGNORECASE)
+        if match:
+            page_info = match.group(0)
+            break
+
+    return CategoryPage(
+        title=title,
+        movies=movies,
+        page_info=page_info,
+        prev_page_url=prev_url,
+        next_page_url=next_url,
+    )
+
+
+def parse_movie_detail(html: str, base_url: str) -> MovieDetail:
+    """Parse a movie detail page: title, poster, info metadata, and download/watch actions."""
+    soup = _make_soup(html)
+
+    robiul_divs = soup.select("div.Robiul")
+    title = _clean_text(robiul_divs[0].get_text(" ", strip=True)) if robiul_divs else "Movie"
+
+    poster_img = soup.select_one("div.movielist img[src]")
+    poster_url = (
+        normalize_url(poster_img["src"], base_url, rewrite_host=False)
+        if poster_img
+        else ""
+    )
+
+    info: dict[str, str] = {}
+
+    # Genre is inside <div class="L"><b>Genre :</b> ...</div>
+    for div in soup.select("div.L"):
+        bold = div.find("b")
+        if bold and "genre" in bold.get_text(strip=True).lower():
+            genres = [
+                _clean_text(a.get_text(" ", strip=True))
+                for a in div.find_all("a")
+                if _clean_text(a.get_text(" ", strip=True))
+            ]
+            if genres:
+                info["Genre"] = ", ".join(genres)
+            break
+
+    # Size, Language, Quality, Format, Release Date, Stars, Story are in <div class="Let">
+    for div in soup.select("div.Let"):
+        bold = div.find("b")
+        if not bold:
+            continue
+        raw_key = _clean_text(bold.get_text(" ", strip=True)).rstrip(":").strip()
+        if not raw_key:
+            continue
+        full_text = _clean_text(div.get_text(" ", strip=True))
+        # Strip the leading "Key :" prefix
+        value = re.sub(rf"^{re.escape(raw_key)}\s*:\s*", "", full_text, flags=re.IGNORECASE).strip()
+        if value:
+            info[raw_key] = value
+
+    # Action buttons (<div class="Bolly"> after Download header)
+    actions: list[ActionLink] = []
+    bolly = soup.select_one("div.Bolly")
+    if bolly:
+        for a in bolly.find_all("a", href=True):
+            href = a["href"].strip().replace("\r", "").replace("\n", "")
+            label = _clean_text(a.get_text(" ", strip=True))
+            if not href or not label:
+                continue
+            is_direct = "watch online" in label.lower() or "howblogs" not in href.lower()
+            actions.append(ActionLink(label=label, url=href, is_direct_link=is_direct))
+
+    return MovieDetail(
+        title=title,
+        poster_url=poster_url,
+        info=info,
+        actions=actions,
+    )
+
+
+def parse_link_page(html: str) -> list[FinalLink]:
+    """Parse an intermediate link-protector page (e.g. howblogs.xyz) into final mirror URLs."""
+    soup = _make_soup(html)
+    links: list[FinalLink] = []
+    seen: set[str] = set()
+
+    for a in soup.find_all("a", href=True):
+        href = a["href"].strip().replace("\r", "").replace("\n", "")
+        if not href.startswith(("http://", "https://")):
+            continue
+
+        parsed = urlparse(href)
+        host = parsed.netloc.lower()
+        # Skip internal navigation links on the link-protector site itself
+        if "howblogs.xyz" in host:
+            continue
+
+        if href in seen:
+            continue
+        seen.add(href)
+
+        clean_host = host.removeprefix("www.")
+        links.append(FinalLink(label=clean_host or "Download Link", url=href))
+
+    return links
