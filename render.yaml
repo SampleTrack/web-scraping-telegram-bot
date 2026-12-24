@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: web-scraping-telegram-bot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    healthCheckPath: /health
+    envVars:
+      - key: API_ID
+        sync: false
+      - key: API_HASH
+        sync: false
+      - key: BOT_TOKEN
+        sync: false
+      - key: MONGO_URI
+        sync: false
+      - key: MONGO_DB_NAME
+        value: web_scraper_bot
+      - key: BASE_URL
+        value: https://new7.skymovieshd.clinic
+      - key: ADMIN_IDS
+        sync: false
+      - key: LOG_CHANNEL_ID
+        sync: false
+      - key: LOG_LEVEL
+        value: INFO
