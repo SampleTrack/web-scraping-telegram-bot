@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+
+# Environment & Secrets
+.env
+.env.local
+
+# Pyrogram / Pyrofork session files
+*.session
+*.session-journal
+
+# Logs & IDE
+*.log
+.vscode/
+.idea/
+.DS_Store
