@@ -55,8 +55,17 @@ class Database:
         users = self.database["users"]
         sessions = self.database["sessions"]
 
-        await users.create_index("user_id", unique=True)
-        await sessions.create_index("user_id", unique=True)
+        user_id_filter = {"user_id": {"$type": "number"}}
+        await users.create_index(
+            "user_id",
+            unique=True,
+            partialFilterExpression=user_id_filter,
+        )
+        await sessions.create_index(
+            "user_id",
+            unique=True,
+            partialFilterExpression=user_id_filter,
+        )
         await sessions.create_index(
             "updated_at",
             expireAfterSeconds=session_ttl_seconds,
