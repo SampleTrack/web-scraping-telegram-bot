@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import quote_plus
+
 from bot.scraper.client import ScraperClient, normalize_url
 from bot.scraper.parser import (
     CategoryPage,
@@ -28,6 +30,13 @@ class ScraperFlow:
     async def get_category_page(self, category_url: str, base_url: str) -> CategoryPage:
         """Step 1b: Fetch and parse a category listing page."""
         url = normalize_url(category_url, base_url)
+        html = await self.client.fetch_html(url)
+        return parse_category(html, base_url)
+
+    async def search_movies(self, query: str, base_url: str) -> CategoryPage:
+        """Search movies by keyword on the target website."""
+        base = base_url.strip().rstrip("/")
+        url = f"{base}/search.php?search={quote_plus(query.strip())}&cat=All"
         html = await self.client.fetch_html(url)
         return parse_category(html, base_url)
 

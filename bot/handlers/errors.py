@@ -17,24 +17,54 @@ async def safe_answer(query: CallbackQuery, text: str | None = None, *, alert: b
         pass
 
 
+async def safe_delete(message) -> None:
+    """Delete a message without raising if it cannot be deleted."""
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
+
+
 async def safe_edit_or_send(
     query: CallbackQuery,
     text: str,
     reply_markup: InlineKeyboardMarkup | None = None,
     *,
     disable_web_page_preview: bool = True,
+    prefer_caption: bool = False,
 ) -> None:
-    """Edit the current text message, or send a new message if the current one is a photo."""
+    """Edit the existing message in place (caption for photo if prefer_caption, else replace cleanly)."""
     msg = query.message
     if msg is None:
         return
 
     if msg.photo:
-        await msg.reply_text(
-            text,
-            reply_markup=reply_markup,
-            disable_web_page_preview=disable_web_page_preview,
-        )
+        if prefer_caption:
+            try:
+                await msg.edit_caption(caption=text, reply_markup=reply_markup)
+                return
+            except MessageNotModified:
+                return
+            except Exception:
+                pass
+
+        reply_target = msg.reply_to_message
+        if reply_target is not None:
+            await reply_target.reply_text(
+                text,
+                reply_markup=reply_markup,
+                disable_web_page_preview=disable_web_page_preview,
+                quote=True,
+            )
+        else:
+            await msg.reply_text(
+                text,
+                reply_markup=reply_markup,
+                disable_web_page_preview=disable_web_page_preview,
+            )
+        await safe_delete(msg)
         return
 
     try:
@@ -68,4 +98,5 @@ async def handle_callback_error(
         "⚠️ **Could not load this page right now.**\n"
         "The website may be temporarily unreachable or its domain changed.",
         reply_markup=back_home_keyboard(back_cb),
+        prefer_caption=True,
     )

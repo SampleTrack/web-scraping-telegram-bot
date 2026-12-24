@@ -5,9 +5,14 @@ from pyrogram.types import CallbackQuery
 
 from bot.client import BotContext
 from bot.database import SessionRepository, SettingsRepository
-from bot.handlers.errors import handle_callback_error, safe_answer, safe_edit_or_send
-from bot.handlers.start import ABOUT_TEXT, HELP_TEXT, build_home_text
-from bot.scraper.parser import ActionLink, CategoryItem, MovieDetail, MovieItem
+from bot.handlers.errors import (
+    handle_callback_error,
+    safe_answer,
+    safe_delete,
+    safe_edit_or_send,
+)
+from bot.handlers.start import ABOUT_TEXT, HELP_TEXT, build_home_text, is_admin_user
+from bot.scraper.parser import ActionLink, MovieDetail, MovieItem
 from bot.utils.keyboards import (
     MOVIES_PER_PAGE,
     back_home_keyboard,
@@ -45,13 +50,12 @@ def _format_movie_caption(detail: MovieDetail) -> str:
     return caption
 
 
-def _format_final_links_text(label: str, links: list) -> str:
-    lines = [f"🔗 **{label} — Final Links**", ""]
-    for idx, link in enumerate(links[:25], start=1):
-        lines.append(f"{idx}. `{link.url}`")
-    if len(links) > 25:
-        lines.append(f"\n_Showing first 25 of {len(links)} links._")
-    return "\n".join(lines)
+def _format_final_links_text(movie_title: str, action_label: str, total_links: int) -> str:
+    return (
+        f"🎬 **{movie_title}**\n\n"
+        f"⚡ **Opened:** `{action_label}`\n"
+        f"🔗 Choose a mirror link below ({total_links} available):"
+    )
 
 
 async def _send_movie_detail(
@@ -69,6 +73,7 @@ async def _send_movie_detail(
         current_step=3,
         selections={
             "movie_url": {"url": movie_url},
+            "movie_title": {"title": detail.title},
             "back_cb": {"cb": back_cb},
             "actions": {
                 "items": [
@@ -85,14 +90,31 @@ async def _send_movie_detail(
 
     caption = _format_movie_caption(detail)
     kb = movie_detail_keyboard(detail.actions, back_cb=back_cb)
+    msg = query.message
 
-    if detail.poster_url and query.message:
+    # If already on a photo message (e.g. Back from mirror links), edit caption in place
+    if msg and msg.photo:
+        await safe_edit_or_send(query, caption, reply_markup=kb, prefer_caption=True)
+        return
+
+    # Transitioning from text list -> photo: send photo and delete old list message
+    if detail.poster_url and msg:
         try:
-            await query.message.reply_photo(
-                photo=detail.poster_url,
-                caption=caption,
-                reply_markup=kb,
-            )
+            reply_target = msg.reply_to_message
+            if reply_target is not None:
+                await reply_target.reply_photo(
+                    photo=detail.poster_url,
+                    caption=caption,
+                    reply_markup=kb,
+                    quote=True,
+                )
+            else:
+                await msg.reply_photo(
+                    photo=detail.poster_url,
+                    caption=caption,
+                    reply_markup=kb,
+                )
+            await safe_delete(msg)
             return
         except Exception:
             pass
@@ -105,9 +127,14 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
     async def nav_static(_: Client, query: CallbackQuery) -> None:
         await safe_answer(query)
         target = query.data.split(":", 1)[1]
+        user_id = query.from_user.id if query.from_user else None
         if target == "home":
             base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
-            await safe_edit_or_send(query, build_home_text(base_url), reply_markup=home_keyboard())
+            await safe_edit_or_send(
+                query,
+                build_home_text(base_url, is_admin=is_admin_user(user_id, ctx)),
+                reply_markup=home_keyboard(),
+            )
         elif target == "about":
             await safe_edit_or_send(query, ABOUT_TEXT, reply_markup=back_home_keyboard())
         elif target == "help":
@@ -185,6 +212,54 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
             )
         except Exception as exc:
             await handle_callback_error(query, exc, context="nav:latest")
+
+    @app.on_callback_query(filters.regex(r"^search:page:(\d+)$"))
+    async def paginate_search(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query)
+        user_id = query.from_user.id
+        page = int(query.data.split(":")[2])
+        try:
+            session = await SessionRepository.get_session(user_id)
+            options = session.options_cache if session else []
+            if not options:
+                await safe_edit_or_send(
+                    query,
+                    "⚠️ Search session expired. Send the movie name again to search.",
+                    reply_markup=back_home_keyboard(),
+                )
+                return
+
+            movies = [MovieItem(title=m["title"], url=m["url"]) for m in options]
+            query_text = (session.selections.get("search_query") or {}).get("q", "Search")
+
+            total_pages = max(1, (len(movies) + MOVIES_PER_PAGE - 1) // MOVIES_PER_PAGE)
+            page = max(0, min(page, total_pages - 1))
+            start = page * MOVIES_PER_PAGE
+            slice_movies = movies[start : start + MOVIES_PER_PAGE]
+
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=2,
+                selections={
+                    "back_cb": {"cb": f"search:page:{page}"},
+                    "search_query": {"q": query_text},
+                },
+            )
+
+            prev_cb = f"search:page:{page - 1}" if page > 0 else None
+            next_cb = f"search:page:{page + 1}" if page + 1 < total_pages else None
+            await safe_edit_or_send(
+                query,
+                f"🔍 **Search Results for:** `{query_text}` (Page {page + 1}/{total_pages})\nSelect a movie:",
+                reply_markup=movie_list_keyboard(
+                    slice_movies,
+                    start_index=start,
+                    prev_cb=prev_cb,
+                    next_cb=next_cb,
+                ),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="search:page")
 
     @app.on_callback_query(filters.regex(r"^nav:cats:(\d+)$"))
     async def nav_categories(_: Client, query: CallbackQuery) -> None:
@@ -353,7 +428,11 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
             movie_url = (session.selections.get("movie_url") or {}).get("url") if session else None
             if not movie_url:
                 base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
-                await safe_edit_or_send(query, build_home_text(base_url), reply_markup=home_keyboard())
+                await safe_edit_or_send(
+                    query,
+                    build_home_text(base_url, is_admin=is_admin_user(user_id, ctx)),
+                    reply_markup=home_keyboard(),
+                )
                 return
             back_cb = (session.selections.get("back_cb") or {}).get("cb", "nav:home")
             await _send_movie_detail(query, ctx, user_id, movie_url, back_cb)
@@ -373,23 +452,27 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
                     query,
                     "⚠️ Session expired. Please open the movie again.",
                     reply_markup=back_home_keyboard(),
+                    prefer_caption=True,
                 )
                 return
 
             action = ActionLink(**raw_actions[idx])
+            movie_title = (session.selections.get("movie_title") or {}).get("title", "Movie")
             links = await ctx.scraper.get_final_links(action.url)
             if not links:
                 await safe_edit_or_send(
                     query,
                     f"No mirror links found on **{action.label}**.\nDirect URL: {action.url}",
                     reply_markup=back_home_keyboard("nav:movie"),
+                    prefer_caption=True,
                 )
                 return
 
             await safe_edit_or_send(
                 query,
-                _format_final_links_text(action.label, links),
+                _format_final_links_text(movie_title, action.label, len(links)),
                 reply_markup=final_links_keyboard(links, back_cb="nav:movie"),
+                prefer_caption=True,
             )
         except Exception as exc:
             await handle_callback_error(query, exc, context="act:select", back_cb="nav:movie")

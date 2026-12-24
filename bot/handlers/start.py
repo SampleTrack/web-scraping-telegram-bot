@@ -8,7 +8,12 @@ from pyrogram.types import Message
 
 from bot.client import BotContext
 from bot.database import SessionRepository, SettingsRepository, UserRepository
-from bot.utils.keyboards import back_home_keyboard, home_keyboard
+from bot.utils.keyboards import (
+    MOVIES_PER_PAGE,
+    back_home_keyboard,
+    home_keyboard,
+    movie_list_keyboard,
+)
 from bot.utils.logger import LOG_FILE, get_logger
 
 logger = get_logger(__name__)
@@ -16,12 +21,13 @@ logger = get_logger(__name__)
 URL_PATTERN = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
 
 
-def build_home_text(base_url: str) -> str:
+def build_home_text(base_url: str, *, is_admin: bool = False) -> str:
+    site_line = f"🌐 **Active Site:** `{base_url}`\n" if is_admin else ""
     return (
         "🎬 **Welcome to SkyMovies Scraper Bot!**\n\n"
-        "Browse movies, categories, and direct download/stream links "
+        "Browse movies, categories, or **send any movie name** to search "
         "right inside Telegram—without ads or popups.\n\n"
-        f"🌐 **Active Site:** `{base_url}`\n"
+        f"{site_line}"
         "Choose an option below to get started:"
     )
 
@@ -29,8 +35,9 @@ def build_home_text(base_url: str) -> str:
 HELP_TEXT = (
     "❓ **How to Use This Bot**\n\n"
     "1. Tap **🔥 Most Popular Movies**, **🆕 Latest Updated Movies**, or **📁 Categories**.\n"
-    "2. Select any movie to view its poster, details, and **WATCH ONLINE** link.\n"
-    "3. Tap **Google Drive Direct Links**, **SERVER 01–06**, or **WEB-DL LINK** to get all final mirror links.\n\n"
+    "2. Or **send any movie name** directly (or use `/search <name>`) to search.\n"
+    "3. Select any movie to view its poster, details, and **WATCH ONLINE** link.\n"
+    "4. Tap **Google Drive Direct Links**, **SERVER 01–06**, or **WEB-DL LINK** to get all final mirror links.\n\n"
     "🛠 **Admin Commands:**\n"
     "• `/seturl https://new-domain.com` (or send the new URL in chat)\n"
     "• `/log` — Download the bot log file"
@@ -39,11 +46,11 @@ HELP_TEXT = (
 ABOUT_TEXT = (
     "ℹ️ **About This Bot**\n\n"
     "Built with **Python + Pyrofork**, **httpx**, **BeautifulSoup**, and **MongoDB**.\n"
-    "Automatically syncs with the active website domain configured by the admin."
+    "Search or browse movies and get direct mirror links fast."
 )
 
 
-def _is_admin(user_id: int | None, ctx: BotContext) -> bool:
+def is_admin_user(user_id: int | None, ctx: BotContext) -> bool:
     return bool(user_id and user_id in ctx.config.admin_ids)
 
 
@@ -70,10 +77,70 @@ async def _notify_new_user(app: Client, ctx: BotContext, message: Message) -> No
         logger.warning("Failed to send new-user log to channel %s: %s", channel_id, exc)
 
 
+async def _run_search(client: Client, ctx: BotContext, message: Message, query_text: str) -> None:
+    user = message.from_user
+    if not user:
+        return
+
+    if len(query_text) < 2:
+        await message.reply_text(
+            "Please enter at least 2 characters to search.",
+            quote=True,
+        )
+        return
+
+    status_msg = await message.reply_text(
+        f"🔍 Searching for `{query_text}`...",
+        quote=True,
+    )
+
+    try:
+        base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+        result = await ctx.scraper.search_movies(query_text, base_url)
+        movies = result.movies
+        if not movies:
+            await status_msg.edit_text(
+                f"❌ No movies found for `{query_text}`.",
+                reply_markup=back_home_keyboard(),
+            )
+            return
+
+        total_pages = max(1, (len(movies) + MOVIES_PER_PAGE - 1) // MOVIES_PER_PAGE)
+        slice_movies = movies[:MOVIES_PER_PAGE]
+
+        await SessionRepository.update_step_state(
+            user.id,
+            current_step=2,
+            options_cache=[{"title": m.title, "url": m.url} for m in movies],
+            selections={
+                "back_cb": {"cb": "search:page:0"},
+                "search_query": {"q": query_text},
+            },
+        )
+
+        next_cb = "search:page:1" if total_pages > 1 else None
+        await status_msg.edit_text(
+            f"🔍 **Search Results for:** `{query_text}` (Page 1/{total_pages})\nSelect a movie:",
+            reply_markup=movie_list_keyboard(
+                slice_movies,
+                start_index=0,
+                next_cb=next_cb,
+            ),
+            disable_web_page_preview=True,
+        )
+    except Exception as exc:
+        logger.exception("Search failed for %r: %s", query_text, exc)
+        await status_msg.edit_text(
+            "⚠️ **Search failed right now.** Please try again in a moment.",
+            reply_markup=back_home_keyboard(),
+        )
+
+
 def register_start_handlers(app: Client, ctx: BotContext) -> None:
     @app.on_message(filters.command("start") & filters.private)
     async def start_cmd(client: Client, message: Message) -> None:
         user = message.from_user
+        user_id = user.id if user else None
         if user:
             is_new = await UserRepository.upsert_user(
                 user.id,
@@ -87,9 +154,10 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
 
         base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
         await message.reply_text(
-            build_home_text(base_url),
+            build_home_text(base_url, is_admin=is_admin_user(user_id, ctx)),
             reply_markup=home_keyboard(),
             disable_web_page_preview=True,
+            quote=True,
         )
 
     @app.on_message(filters.command("help") & filters.private)
@@ -98,29 +166,31 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
             HELP_TEXT,
             reply_markup=back_home_keyboard(),
             disable_web_page_preview=True,
+            quote=True,
         )
 
     @app.on_message(filters.command(["log", "logs"]) & filters.private)
     async def log_cmd(_: Client, message: Message) -> None:
         user_id = message.from_user.id if message.from_user else None
-        if not _is_admin(user_id, ctx):
-            await message.reply_text("⛔ Only bot admins can access log files.")
+        if not is_admin_user(user_id, ctx):
+            await message.reply_text("⛔ Only bot admins can access log files.", quote=True)
             return
 
         if not LOG_FILE.exists() or LOG_FILE.stat().st_size == 0:
-            await message.reply_text("📄 Log file is currently empty.")
+            await message.reply_text("📄 Log file is currently empty.", quote=True)
             return
 
         await message.reply_document(
             document=str(LOG_FILE),
             caption="📄 **Bot Log File**",
+            quote=True,
         )
 
     @app.on_message(filters.command("seturl") & filters.private)
     async def seturl_cmd(_: Client, message: Message) -> None:
         user_id = message.from_user.id if message.from_user else None
-        if not _is_admin(user_id, ctx):
-            await message.reply_text("⛔ Only bot admins can change the website URL.")
+        if not is_admin_user(user_id, ctx):
+            await message.reply_text("⛔ Only bot admins can change the website URL.", quote=True)
             return
 
         parts = (message.text or "").split(maxsplit=1)
@@ -128,6 +198,7 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
             await message.reply_text(
                 "Usage: `/seturl https://new-domain.com`",
                 disable_web_page_preview=True,
+                quote=True,
             )
             return
 
@@ -137,12 +208,24 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
             f"✅ Active website URL updated to:\n`{new_url}`",
             reply_markup=home_keyboard(),
             disable_web_page_preview=True,
+            quote=True,
         )
+
+    @app.on_message(filters.command("search") & filters.private)
+    async def search_cmd(client: Client, message: Message) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await message.reply_text(
+                "Usage: `/search movie name`\nOr simply send any movie name directly in chat!",
+                quote=True,
+            )
+            return
+        await _run_search(client, ctx, message, parts[1].strip())
 
     @app.on_message(filters.private & filters.text & filters.regex(r"^https?://[^\s]+$"))
     async def admin_direct_url(_: Client, message: Message) -> None:
         user_id = message.from_user.id if message.from_user else None
-        if not _is_admin(user_id, ctx):
+        if not is_admin_user(user_id, ctx):
             return
 
         new_url = await SettingsRepository.set_base_url((message.text or "").strip(), user_id)
@@ -151,4 +234,17 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
             f"✅ Active website URL updated to:\n`{new_url}`",
             reply_markup=home_keyboard(),
             disable_web_page_preview=True,
+            quote=True,
         )
+
+    @app.on_message(
+        filters.private
+        & filters.text
+        & ~filters.regex(r"^[!/]")
+        & ~filters.regex(r"^https?://[^\s]+$")
+    )
+    async def direct_text_search(client: Client, message: Message) -> None:
+        query_text = (message.text or "").strip()
+        if not query_text:
+            return
+        await _run_search(client, ctx, message, query_text)

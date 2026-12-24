@@ -120,10 +120,10 @@ def parse_home(html: str, base_url: str) -> HomeData:
 
 
 def parse_category(html: str, base_url: str) -> CategoryPage:
-    """Parse a category listing page into movies and pagination links."""
+    """Parse a category or search listing page into movies and pagination links."""
     soup = _make_soup(html)
 
-    header = soup.select_one("div.Robiul")
+    header = soup.select_one("div.Robiul, div.Text")
     title = _clean_text(header.get_text(" ", strip=True)) if header else "Category"
 
     movies: list[MovieItem] = []
