@@ -1,0 +1,395 @@
+from __future__ import annotations
+
+from pyrogram import Client, filters
+from pyrogram.types import CallbackQuery
+
+from bot.client import BotContext
+from bot.database import SessionRepository, SettingsRepository
+from bot.handlers.errors import handle_callback_error, safe_answer, safe_edit_or_send
+from bot.handlers.start import ABOUT_TEXT, HELP_TEXT, build_home_text
+from bot.scraper.parser import ActionLink, CategoryItem, MovieDetail, MovieItem
+from bot.utils.keyboards import (
+    MOVIES_PER_PAGE,
+    back_home_keyboard,
+    categories_keyboard,
+    final_links_keyboard,
+    home_keyboard,
+    movie_detail_keyboard,
+    movie_list_keyboard,
+)
+
+
+def _format_movie_caption(detail: MovieDetail) -> str:
+    """Format movie metadata and WATCH ONLINE link within Telegram's 1024-char caption limit."""
+    lines = [f"🎬 **{detail.title}**", ""]
+
+    ordered_keys = ["Genre", "Size", "Language", "Quality", "Format", "Release Date", "Stars", "Story"]
+    for key in ordered_keys:
+        val = detail.info.get(key)
+        if not val:
+            continue
+        if key == "Story" and len(val) > 260:
+            val = val[:257].rstrip() + "..."
+        lines.append(f"**{key}:** {val}")
+
+    watch_links = [
+        act for act in detail.actions if act.is_direct_link and "watch online" in act.label.lower()
+    ]
+    if watch_links:
+        lines.append("")
+        lines.append(f"▶️ **WATCH ONLINE:** {watch_links[0].url}")
+
+    caption = "\n".join(lines)
+    if len(caption) > 1020:
+        caption = caption[:1017].rstrip() + "..."
+    return caption
+
+
+def _format_final_links_text(label: str, links: list) -> str:
+    lines = [f"🔗 **{label} — Final Links**", ""]
+    for idx, link in enumerate(links[:25], start=1):
+        lines.append(f"{idx}. `{link.url}`")
+    if len(links) > 25:
+        lines.append(f"\n_Showing first 25 of {len(links)} links._")
+    return "\n".join(lines)
+
+
+async def _send_movie_detail(
+    query: CallbackQuery,
+    ctx: BotContext,
+    user_id: int,
+    movie_url: str,
+    back_cb: str,
+) -> None:
+    base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+    detail = await ctx.scraper.get_movie_detail(movie_url, base_url)
+
+    await SessionRepository.update_step_state(
+        user_id,
+        current_step=3,
+        selections={
+            "movie_url": {"url": movie_url},
+            "back_cb": {"cb": back_cb},
+            "actions": {
+                "items": [
+                    {
+                        "label": a.label,
+                        "url": a.url,
+                        "is_direct_link": a.is_direct_link,
+                    }
+                    for a in detail.actions
+                ]
+            },
+        },
+    )
+
+    caption = _format_movie_caption(detail)
+    kb = movie_detail_keyboard(detail.actions, back_cb=back_cb)
+
+    if detail.poster_url and query.message:
+        try:
+            await query.message.reply_photo(
+                photo=detail.poster_url,
+                caption=caption,
+                reply_markup=kb,
+            )
+            return
+        except Exception:
+            pass
+
+    await safe_edit_or_send(query, caption, reply_markup=kb)
+
+
+def register_step_handlers(app: Client, ctx: BotContext) -> None:
+    @app.on_callback_query(filters.regex(r"^nav:(home|about|help)$"))
+    async def nav_static(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query)
+        target = query.data.split(":", 1)[1]
+        if target == "home":
+            base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+            await safe_edit_or_send(query, build_home_text(base_url), reply_markup=home_keyboard())
+        elif target == "about":
+            await safe_edit_or_send(query, ABOUT_TEXT, reply_markup=back_home_keyboard())
+        elif target == "help":
+            await safe_edit_or_send(query, HELP_TEXT, reply_markup=back_home_keyboard())
+
+    @app.on_callback_query(filters.regex(r"^nav:popular$"))
+    async def nav_popular(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Loading popular movies...")
+        user_id = query.from_user.id
+        try:
+            base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+            home = await ctx.scraper.get_home_data(base_url)
+            if not home.popular:
+                await safe_edit_or_send(
+                    query,
+                    "No popular movies found on the homepage.",
+                    reply_markup=back_home_keyboard(),
+                )
+                return
+
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=2,
+                options_cache=[{"title": m.title, "url": m.url} for m in home.popular],
+                selections={"back_cb": {"cb": "nav:popular"}},
+            )
+            await safe_edit_or_send(
+                query,
+                "🔥 **Most Popular Movies**\nSelect a movie to view details & download links:",
+                reply_markup=movie_list_keyboard(home.popular),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="nav:popular")
+
+    @app.on_callback_query(filters.regex(r"^nav:latest:(\d+)$"))
+    async def nav_latest(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Loading latest movies...")
+        user_id = query.from_user.id
+        page = int(query.data.split(":")[2])
+        try:
+            base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+            home = await ctx.scraper.get_home_data(base_url)
+            movies = home.latest
+            if not movies:
+                await safe_edit_or_send(
+                    query,
+                    "No latest movies found on the homepage.",
+                    reply_markup=back_home_keyboard(),
+                )
+                return
+
+            total_pages = max(1, (len(movies) + MOVIES_PER_PAGE - 1) // MOVIES_PER_PAGE)
+            page = max(0, min(page, total_pages - 1))
+            start = page * MOVIES_PER_PAGE
+            slice_movies = movies[start : start + MOVIES_PER_PAGE]
+
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=2,
+                options_cache=[{"title": m.title, "url": m.url} for m in movies],
+                selections={"back_cb": {"cb": f"nav:latest:{page}"}},
+            )
+
+            prev_cb = f"nav:latest:{page - 1}" if page > 0 else None
+            next_cb = f"nav:latest:{page + 1}" if page + 1 < total_pages else None
+            await safe_edit_or_send(
+                query,
+                f"🆕 **Latest Updated Movies** (Page {page + 1}/{total_pages})\nSelect a movie:",
+                reply_markup=movie_list_keyboard(
+                    slice_movies,
+                    start_index=start,
+                    prev_cb=prev_cb,
+                    next_cb=next_cb,
+                ),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="nav:latest")
+
+    @app.on_callback_query(filters.regex(r"^nav:cats:(\d+)$"))
+    async def nav_categories(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Loading categories...")
+        user_id = query.from_user.id
+        page = int(query.data.split(":")[2])
+        try:
+            base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+            home = await ctx.scraper.get_home_data(base_url)
+            if not home.categories:
+                await safe_edit_or_send(
+                    query,
+                    "No categories found on the homepage.",
+                    reply_markup=back_home_keyboard(),
+                )
+                return
+
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=2,
+                selections={
+                    "categories": {
+                        "items": [{"name": c.name, "url": c.url} for c in home.categories]
+                    },
+                    "cats_page": {"page": page},
+                },
+            )
+            await safe_edit_or_send(
+                query,
+                "📁 **Movie Categories**\nChoose a folder to browse:",
+                reply_markup=categories_keyboard(home.categories, page=page),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="nav:cats")
+
+    @app.on_callback_query(filters.regex(r"^cat:(\d+)$"))
+    async def select_category(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Opening folder...")
+        user_id = query.from_user.id
+        idx = int(query.data.split(":")[1])
+        try:
+            session = await SessionRepository.get_session(user_id)
+            cat_items = (session.selections.get("categories") or {}).get("items", []) if session else []
+            if idx < 0 or idx >= len(cat_items):
+                await safe_edit_or_send(
+                    query,
+                    "⚠️ Session expired. Please open Categories again.",
+                    reply_markup=back_home_keyboard("nav:cats:0"),
+                )
+                return
+
+            cat_url = cat_items[idx]["url"]
+            base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+            cat_page = await ctx.scraper.get_category_page(cat_url, base_url)
+
+            cats_page_num = (session.selections.get("cats_page") or {}).get("page", 0)
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=2,
+                options_cache=[{"title": m.title, "url": m.url} for m in cat_page.movies],
+                selections={
+                    "categories": {"items": cat_items},
+                    "cats_page": {"page": cats_page_num},
+                    "cat_nav": {
+                        "prev": cat_page.prev_page_url,
+                        "next": cat_page.next_page_url,
+                        "current": cat_url,
+                    },
+                    "back_cb": {"cb": f"cat:{idx}"},
+                },
+            )
+
+            header = f"📁 **{cat_page.title}**"
+            if cat_page.page_info:
+                header += f" ({cat_page.page_info})"
+            await safe_edit_or_send(
+                query,
+                f"{header}\nSelect a movie:",
+                reply_markup=movie_list_keyboard(
+                    cat_page.movies[:MOVIES_PER_PAGE],
+                    prev_cb="catpage:prev" if cat_page.prev_page_url else None,
+                    next_cb="catpage:next" if cat_page.next_page_url else None,
+                    back_cb=f"nav:cats:{cats_page_num}",
+                ),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="cat:select", back_cb="nav:cats:0")
+
+    @app.on_callback_query(filters.regex(r"^catpage:(prev|next)$"))
+    async def paginate_category(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Loading page...")
+        user_id = query.from_user.id
+        direction = query.data.split(":")[1]
+        try:
+            session = await SessionRepository.get_session(user_id)
+            cat_nav = session.selections.get("cat_nav", {}) if session else {}
+            target_url = cat_nav.get(direction)
+            if not target_url:
+                await safe_answer(query, "No more pages.", alert=True)
+                return
+
+            base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+            cat_page = await ctx.scraper.get_category_page(target_url, base_url)
+            cats_page_num = (session.selections.get("cats_page") or {}).get("page", 0)
+
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=2,
+                options_cache=[{"title": m.title, "url": m.url} for m in cat_page.movies],
+                selections={
+                    "categories": session.selections.get("categories", {}),
+                    "cats_page": {"page": cats_page_num},
+                    "cat_nav": {
+                        "prev": cat_page.prev_page_url,
+                        "next": cat_page.next_page_url,
+                        "current": target_url,
+                    },
+                    "back_cb": session.selections.get("back_cb", {"cb": "nav:cats:0"}),
+                },
+            )
+
+            header = f"📁 **{cat_page.title}**"
+            if cat_page.page_info:
+                header += f" ({cat_page.page_info})"
+            await safe_edit_or_send(
+                query,
+                f"{header}\nSelect a movie:",
+                reply_markup=movie_list_keyboard(
+                    cat_page.movies[:MOVIES_PER_PAGE],
+                    prev_cb="catpage:prev" if cat_page.prev_page_url else None,
+                    next_cb="catpage:next" if cat_page.next_page_url else None,
+                    back_cb=f"nav:cats:{cats_page_num}",
+                ),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="catpage", back_cb="nav:cats:0")
+
+    @app.on_callback_query(filters.regex(r"^mv:(\d+)$"))
+    async def select_movie(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Fetching movie details...")
+        user_id = query.from_user.id
+        idx = int(query.data.split(":")[1])
+        try:
+            session = await SessionRepository.get_session(user_id)
+            options = session.options_cache if session else []
+            if idx < 0 or idx >= len(options):
+                await safe_edit_or_send(
+                    query,
+                    "⚠️ Session expired. Please select the movie again from Home.",
+                    reply_markup=back_home_keyboard(),
+                )
+                return
+
+            movie_url = options[idx]["url"]
+            back_cb = (session.selections.get("back_cb") or {}).get("cb", "nav:home")
+            await _send_movie_detail(query, ctx, user_id, movie_url, back_cb)
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="mv:select")
+
+    @app.on_callback_query(filters.regex(r"^nav:movie$"))
+    async def back_to_movie(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query)
+        user_id = query.from_user.id
+        try:
+            session = await SessionRepository.get_session(user_id)
+            movie_url = (session.selections.get("movie_url") or {}).get("url") if session else None
+            if not movie_url:
+                base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+                await safe_edit_or_send(query, build_home_text(base_url), reply_markup=home_keyboard())
+                return
+            back_cb = (session.selections.get("back_cb") or {}).get("cb", "nav:home")
+            await _send_movie_detail(query, ctx, user_id, movie_url, back_cb)
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="nav:movie")
+
+    @app.on_callback_query(filters.regex(r"^act:(\d+)$"))
+    async def select_action(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Extracting final links...")
+        user_id = query.from_user.id
+        idx = int(query.data.split(":")[1])
+        try:
+            session = await SessionRepository.get_session(user_id)
+            raw_actions = (session.selections.get("actions") or {}).get("items", []) if session else []
+            if idx < 0 or idx >= len(raw_actions):
+                await safe_edit_or_send(
+                    query,
+                    "⚠️ Session expired. Please open the movie again.",
+                    reply_markup=back_home_keyboard(),
+                )
+                return
+
+            action = ActionLink(**raw_actions[idx])
+            links = await ctx.scraper.get_final_links(action.url)
+            if not links:
+                await safe_edit_or_send(
+                    query,
+                    f"No mirror links found on **{action.label}**.\nDirect URL: {action.url}",
+                    reply_markup=back_home_keyboard("nav:movie"),
+                )
+                return
+
+            await safe_edit_or_send(
+                query,
+                _format_final_links_text(action.label, links),
+                reply_markup=final_links_keyboard(links, back_cb="nav:movie"),
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="act:select", back_cb="nav:movie")

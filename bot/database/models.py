@@ -150,3 +150,34 @@ class SessionRepository:
     @classmethod
     async def delete_session(cls, user_id: int) -> None:
         await cls._collection().delete_one({"user_id": user_id})
+
+
+class SettingsRepository:
+    """CRUD helpers for dynamic bot settings (e.g. active website base_url)."""
+
+    @staticmethod
+    def _collection() -> AsyncIOMotorCollection:
+        return db.database["settings"]
+
+    @classmethod
+    async def get_base_url(cls, default_url: str) -> str:
+        doc = await cls._collection().find_one({"_id": "base_url"})
+        if doc and doc.get("value"):
+            return str(doc["value"]).strip().rstrip("/")
+        return default_url.strip().rstrip("/")
+
+    @classmethod
+    async def set_base_url(cls, new_url: str, updated_by: int) -> str:
+        cleaned = new_url.strip().rstrip("/")
+        await cls._collection().update_one(
+            {"_id": "base_url"},
+            {
+                "$set": {
+                    "value": cleaned,
+                    "updated_by": updated_by,
+                    "updated_at": _utc_now(),
+                }
+            },
+            upsert=True,
+        )
+        return cleaned
