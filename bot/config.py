@@ -29,6 +29,16 @@ def _parse_admin_ids(raw: str) -> tuple[int, ...]:
     return tuple(ids)
 
 
+def _parse_optional_int(raw: str) -> int | None:
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        return int(cleaned)
+    except ValueError as exc:
+        raise RuntimeError(f"LOG_CHANNEL_ID must be an integer, got: {raw!r}") from exc
+
+
 @dataclass(frozen=True)
 class Config:
     """Application configuration loaded from environment variables."""
@@ -40,6 +50,7 @@ class Config:
     mongo_db_name: str
     base_url: str
     admin_ids: tuple[int, ...]
+    log_channel_id: int | None
     port: int
     log_level: str
 
@@ -54,6 +65,7 @@ class Config:
             mongo_db_name=os.getenv("MONGO_DB_NAME", "web_scraper_bot").strip() or "web_scraper_bot",
             base_url=os.getenv("BASE_URL", "https://new7.skymovieshd.clinic").strip().rstrip("/"),
             admin_ids=_parse_admin_ids(os.getenv("ADMIN_IDS", "")),
+            log_channel_id=_parse_optional_int(os.getenv("LOG_CHANNEL_ID", "")),
             port=int(os.getenv("PORT", "8080").strip() or "8080"),
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         )

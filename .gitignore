@@ -18,6 +18,7 @@ env/
 
 # Logs & IDE
 *.log
+logs/
 .vscode/
 .idea/
 .DS_Store

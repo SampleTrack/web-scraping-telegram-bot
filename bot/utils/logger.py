@@ -1,10 +1,15 @@
 import logging
+from logging.handlers import RotatingFileHandler
 import os
+from pathlib import Path
 import sys
+
+LOG_DIR = Path("logs")
+LOG_FILE = LOG_DIR / "bot.log"
 
 
 def setup_logging(level: str | None = None) -> logging.Logger:
-    """Configure structured console logging for the bot, scraper, and web server."""
+    """Configure console + rotating file logging for the bot, scraper, and web server."""
     log_level_name = (level or os.getenv("LOG_LEVEL", "INFO")).upper()
     log_level = getattr(logging, log_level_name, logging.INFO)
 
@@ -13,19 +18,28 @@ def setup_logging(level: str | None = None) -> logging.Logger:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+
     root_logger = logging.getLogger()
     root_logger.setLevel(log_level)
 
-    # Avoid duplicate handlers if setup_logging is called more than once
     if not root_logger.handlers:
-        handler = logging.StreamHandler(sys.stdout)
-        handler.setFormatter(formatter)
-        root_logger.addHandler(handler)
+        console_handler = logging.StreamHandler(sys.stdout)
+        console_handler.setFormatter(formatter)
+        root_logger.addHandler(console_handler)
+
+        file_handler = RotatingFileHandler(
+            LOG_FILE,
+            maxBytes=2 * 1024 * 1024,  # 2 MB
+            backupCount=2,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        root_logger.addHandler(file_handler)
     else:
         for handler in root_logger.handlers:
             handler.setFormatter(formatter)
 
-    # Quiet noisy third-party loggers unless debugging
     if log_level > logging.DEBUG:
         logging.getLogger("pyrogram").setLevel(logging.WARNING)
         logging.getLogger("httpx").setLevel(logging.WARNING)

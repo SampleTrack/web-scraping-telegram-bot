@@ -59,15 +59,17 @@ class UserRepository:
         user_id: int,
         username: str | None = None,
         first_name: str | None = None,
-    ) -> None:
-        """Create or update basic Telegram user metadata."""
+        last_name: str | None = None,
+    ) -> bool:
+        """Create or update Telegram user metadata; returns True if this is a brand-new user."""
         now = _utc_now()
-        await cls._collection().update_one(
+        result = await cls._collection().update_one(
             {"user_id": user_id},
             {
                 "$set": {
                     "username": username,
                     "first_name": first_name,
+                    "last_name": last_name,
                     "last_seen_at": now,
                 },
                 "$setOnInsert": {
@@ -77,6 +79,7 @@ class UserRepository:
             },
             upsert=True,
         )
+        return result.upserted_id is not None
 
     @classmethod
     async def get_user(cls, user_id: int) -> dict[str, Any] | None:
