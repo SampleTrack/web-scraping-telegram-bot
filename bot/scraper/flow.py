@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlparse, urlunparse
 
 from bot.scraper.client import ScraperClient, normalize_url
 from bot.scraper.parser import (
@@ -69,7 +69,18 @@ class ScraperFlow:
                 break
             visited.add(current_url)
 
-            html, final_url = await self.client.fetch_html_with_url(current_url)
+            try:
+                html, final_url = await self.client.fetch_html_with_url(current_url)
+            except Exception as first_exc:
+                parsed = urlparse(current_url)
+                if "gdflix" in parsed.netloc.lower() and parsed.netloc.lower() != "new12.gdflix.io":
+                    alt_url = urlunparse(
+                        ("https", "new12.gdflix.io", parsed.path, parsed.params, parsed.query, "")
+                    )
+                    logger.info("Retrying gdflix via %s (%s)", alt_url, first_exc)
+                    html, final_url = await self.client.fetch_html_with_url(alt_url)
+                else:
+                    raise
 
             # 1. DriveNext: POST /dl/generate_link.php?token=... then scrape generated page
             gen_endpoint = extract_drivenext_generate_url(html, final_url)
