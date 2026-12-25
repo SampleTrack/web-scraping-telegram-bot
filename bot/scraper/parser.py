@@ -342,7 +342,6 @@ def parse_link_page(html: str) -> list[FinalLink]:
 
 
 SCRAPABLE_MIRROR_HOSTS = (
-    "gdflix",
     "hubdrive",
     "hubcloud",
     "drivenext",
