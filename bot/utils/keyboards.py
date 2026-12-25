@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
 
 from bot.plans import PREMIUM_PLANS
 from bot.scraper.parser import (
@@ -220,6 +220,11 @@ def final_links_keyboard(
             btn = InlineKeyboardButton(
                 f"⚡ {_truncate(link.label, 24)}",
                 callback_data=f"mir:{idx}",
+            )
+        elif "gdflix" in link.url.lower() and link.url.startswith("https://"):
+            btn = InlineKeyboardButton(
+                f"📱 {_truncate(link.label, 24)}",
+                web_app=WebAppInfo(url=link.url),
             )
         else:
             label = link.label
