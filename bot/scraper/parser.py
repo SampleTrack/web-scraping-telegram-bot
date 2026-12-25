@@ -314,7 +314,7 @@ def _mirror_sort_key(link: FinalLink) -> tuple[int, str]:
 
 
 def parse_link_page(html: str) -> list[FinalLink]:
-    """Parse an intermediate link-protector page (e.g. howblogs.xyz) into sorted, clean mirror URLs."""
+    """Parse an intermediate link-protector page (e.g. howblogs.xyz) into Tier 1 & 2 mirror URLs."""
     soup = _make_soup(html)
     links: list[FinalLink] = []
     seen: set[str] = set()
@@ -332,23 +332,21 @@ def parse_link_page(html: str) -> list[FinalLink]:
         clean_host = urlparse(href).netloc.lower().removeprefix("www.")
         links.append(FinalLink(label=clean_host or "Download Link", url=href))
 
-    links.sort(key=_mirror_sort_key)
-    return links
+    # Keep only Tier 1 & Tier 2 mirrors for all Free and Premium users
+    tier_1_2_links = [
+        link for link in links if any(host in link.url.lower() for host in MIRROR_PRIORITY)
+    ]
+    result = tier_1_2_links if tier_1_2_links else links
+    result.sort(key=_mirror_sort_key)
+    return result
 
 
 SCRAPABLE_MIRROR_HOSTS = (
     "gdflix",
     "hubdrive",
     "hubcloud",
-    "drivehub",
     "drivenext",
-    "multicloudlinks",
     "gamerxyt",
-    "gofile",
-    "pixeldrain",
-    "buzzheavier",
-    "vikingfile",
-    "send.now",
 )
 
 

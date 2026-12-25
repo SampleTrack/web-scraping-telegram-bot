@@ -611,7 +611,7 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
                     query,
                     f"🎬 **{movie_title}**\n\n"
                     f"⚡ **Mirror:** `{mirror.label}`\n"
-                    "Could not extract direct links automatically—open the mirror directly below:",
+                    "🔗 Tap below to open:",
                     reply_markup=mirror_final_keyboard(
                         [FinalLink(label=f"🌐 Open {mirror.label}", url=mirror.url)],
                         back_cb="nav:mirrors",
