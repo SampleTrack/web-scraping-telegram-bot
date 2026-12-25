@@ -3,7 +3,13 @@ from __future__ import annotations
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.plans import PREMIUM_PLANS
-from bot.scraper.parser import ActionLink, CategoryItem, FinalLink, MovieItem
+from bot.scraper.parser import (
+    ActionLink,
+    CategoryItem,
+    FinalLink,
+    MovieItem,
+    is_scrapable_mirror,
+)
 
 MOVIES_PER_PAGE = 8
 CATEGORIES_PER_PAGE = 10
@@ -202,19 +208,26 @@ def final_links_keyboard(
     links: list[FinalLink],
     *,
     back_cb: str = "nav:movie",
+    is_premium: bool = False,
     show_upgrade: bool = False,
 ) -> InlineKeyboardMarkup:
-    """Build 2-column browser-open URL buttons for final scraped mirror links."""
+    """Build 2-column buttons for mirror links (callbacks for Premium scrapable mirrors, URLs otherwise)."""
     rows: list[list[InlineKeyboardButton]] = []
     current_row: list[InlineKeyboardButton] = []
 
-    for link in links:
-        label = link.label
-        if not label.startswith(("🤖", "⚡", "☁️", "🌐")):
-            label = f"🌐 {label}"
-        current_row.append(
-            InlineKeyboardButton(_truncate(label, 26), url=link.url)
-        )
+    for idx, link in enumerate(links):
+        if is_premium and is_scrapable_mirror(link.url):
+            btn = InlineKeyboardButton(
+                f"⚡ {_truncate(link.label, 24)}",
+                callback_data=f"mir:{idx}",
+            )
+        else:
+            label = link.label
+            if not label.startswith(("🤖", "⚡", "☁️", "🌐")):
+                label = f"🌐 {label}"
+            btn = InlineKeyboardButton(_truncate(label, 24), url=link.url)
+
+        current_row.append(btn)
         if len(current_row) == 2:
             rows.append(current_row)
             current_row = []
@@ -229,6 +242,25 @@ def final_links_keyboard(
     rows.append(
         [
             InlineKeyboardButton("⬅️ Back to Movie", callback_data=back_cb),
+            InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def mirror_final_keyboard(
+    links: list[FinalLink],
+    *,
+    back_cb: str = "nav:mirrors",
+) -> InlineKeyboardMarkup:
+    """Build URL buttons for final download links extracted from a mirror page."""
+    rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton(_truncate(link.label, 48), url=link.url)]
+        for link in links
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton("⬅️ Back to Mirrors", callback_data=back_cb),
             InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
         ]
     )

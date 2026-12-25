@@ -12,13 +12,14 @@ from bot.handlers.errors import (
     safe_edit_or_send,
 )
 from bot.handlers.start import ABOUT_TEXT, HELP_TEXT, build_home_text, is_admin_user
-from bot.scraper.parser import ActionLink, MovieDetail, MovieItem
+from bot.scraper.parser import ActionLink, FinalLink, MovieDetail, MovieItem
 from bot.utils.keyboards import (
     MOVIES_PER_PAGE,
     back_home_keyboard,
     categories_keyboard,
     final_links_keyboard,
     home_keyboard,
+    mirror_final_keyboard,
     movie_detail_keyboard,
     movie_list_keyboard,
     upgrade_prompt_keyboard,
@@ -486,11 +487,7 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
                 )
                 return
 
-            if quota.is_premium:
-                links = await ctx.scraper.get_premium_final_links(action.url)
-            else:
-                links = await ctx.scraper.get_final_links(action.url)
-
+            links = await ctx.scraper.get_final_links(action.url)
             if not links:
                 await safe_edit_or_send(
                     query,
@@ -500,15 +497,129 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
                 )
                 return
 
+            updated_selections = dict(session.selections)
+            updated_selections["mirrors"] = {
+                "label": action.label,
+                "items": [{"label": l.label, "url": l.url} for l in links],
+            }
+            await SessionRepository.update_step_state(
+                user_id,
+                current_step=4,
+                selections=updated_selections,
+            )
+
             await safe_edit_or_send(
                 query,
                 _format_final_links_text(movie_title, action.label, len(links), quota),
                 reply_markup=final_links_keyboard(
                     links,
                     back_cb="nav:movie",
+                    is_premium=quota.is_premium,
                     show_upgrade=not quota.is_premium,
                 ),
                 prefer_caption=True,
             )
         except Exception as exc:
             await handle_callback_error(query, exc, context="act:select", back_cb="nav:movie")
+
+    @app.on_callback_query(filters.regex(r"^nav:mirrors$"))
+    async def back_to_mirrors(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query)
+        user_id = query.from_user.id
+        try:
+            session = await SessionRepository.get_session(user_id)
+            mirrors_data = (session.selections.get("mirrors") or {}) if session else {}
+            raw_items = mirrors_data.get("items", [])
+            if not raw_items:
+                await safe_edit_or_send(
+                    query,
+                    "⚠️ Session expired. Please open the movie again.",
+                    reply_markup=back_home_keyboard("nav:movie"),
+                    prefer_caption=True,
+                )
+                return
+
+            links = [FinalLink(**item) for item in raw_items]
+            action_label = mirrors_data.get("label", "Mirrors")
+            movie_title = (session.selections.get("movie_title") or {}).get("title", "Movie")
+            status = await UserRepository.get_plan_status(user_id, ctx.config.free_daily_limit)
+            quota = QuotaResult(
+                allowed=True,
+                used=status.daily_used,
+                limit=status.daily_limit,
+                is_premium=status.is_premium,
+                premium_until=status.premium_until,
+            )
+
+            await safe_edit_or_send(
+                query,
+                _format_final_links_text(movie_title, action_label, len(links), quota),
+                reply_markup=final_links_keyboard(
+                    links,
+                    back_cb="nav:movie",
+                    is_premium=status.is_premium,
+                    show_upgrade=not status.is_premium,
+                ),
+                prefer_caption=True,
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="nav:mirrors", back_cb="nav:movie")
+
+    @app.on_callback_query(filters.regex(r"^mir:(\d+)$"))
+    async def open_mirror_page(_: Client, query: CallbackQuery) -> None:
+        await safe_answer(query, "Extracting final download links...")
+        user_id = query.from_user.id
+        idx = int(query.data.split(":")[1])
+        try:
+            status = await UserRepository.get_plan_status(user_id, ctx.config.free_daily_limit)
+            if not status.is_premium:
+                await safe_edit_or_send(
+                    query,
+                    "🔒 **Premium Feature**\n\n"
+                    "Extracting direct **🤖 Telegram File** & **⚡ Fast Download** links "
+                    "from mirror pages is available for **Premium** users.",
+                    reply_markup=upgrade_prompt_keyboard("nav:mirrors"),
+                    prefer_caption=True,
+                )
+                return
+
+            session = await SessionRepository.get_session(user_id)
+            mirrors_data = (session.selections.get("mirrors") or {}) if session else {}
+            raw_items = mirrors_data.get("items", [])
+            if idx < 0 or idx >= len(raw_items):
+                await safe_edit_or_send(
+                    query,
+                    "⚠️ Session expired. Please open the movie again.",
+                    reply_markup=back_home_keyboard("nav:movie"),
+                    prefer_caption=True,
+                )
+                return
+
+            mirror = FinalLink(**raw_items[idx])
+            movie_title = (session.selections.get("movie_title") or {}).get("title", "Movie")
+            final_links = await ctx.scraper.get_mirror_page_links(mirror.url)
+
+            if not final_links:
+                await safe_edit_or_send(
+                    query,
+                    f"🎬 **{movie_title}**\n\n"
+                    f"⚡ **Mirror:** `{mirror.label}`\n"
+                    "No extra download buttons found—open the mirror directly below:",
+                    reply_markup=mirror_final_keyboard(
+                        [FinalLink(label=f"🌐 Open {mirror.label}", url=mirror.url)],
+                        back_cb="nav:mirrors",
+                    ),
+                    prefer_caption=True,
+                )
+                return
+
+            await safe_edit_or_send(
+                query,
+                f"🎬 **{movie_title}**\n\n"
+                f"⚡ **Mirror:** `{mirror.label}`\n"
+                f"👑 **Final Download Links ({len(final_links)}):**",
+                reply_markup=mirror_final_keyboard(final_links, back_cb="nav:mirrors"),
+                prefer_caption=True,
+            )
+        except Exception as exc:
+            await handle_callback_error(query, exc, context="mir:open", back_cb="nav:mirrors")

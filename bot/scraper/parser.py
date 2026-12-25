@@ -259,13 +259,45 @@ def parse_link_page(html: str) -> list[FinalLink]:
     return links
 
 
-def parse_gdflix_links(html: str, page_url: str) -> list[FinalLink]:
-    """Extract final download & Telegram File links from a gdflix mirror page."""
+SCRAPABLE_MIRROR_HOSTS = (
+    "gdflix",
+    "hubdrive",
+    "hubcloud",
+    "drivehub",
+    "multicloudlinks",
+    "gamerxyt",
+)
+
+
+def is_scrapable_mirror(url: str) -> bool:
+    """Return True if the mirror URL is an intermediate page with final download buttons."""
+    host = urlparse(url).netloc.lower()
+    return any(key in host for key in SCRAPABLE_MIRROR_HOSTS)
+
+
+def parse_mirror_page(html: str, page_url: str) -> list[FinalLink]:
+    """Extract final download & Telegram File links from mirror pages (gdflix, hubdrive, hubcloud, etc.)."""
     soup = _make_soup(html)
     telegram_links: list[FinalLink] = []
     direct_links: list[FinalLink] = []
     other_links: list[FinalLink] = []
     seen: set[str] = set()
+
+    skip_words = (
+        "login",
+        "logout",
+        "register",
+        "create an account",
+        "join telegram",
+        "telegram group",
+        "how to download",
+        "watch tutorial",
+        "privacy",
+        "terms",
+        "copyright",
+        "home",
+        "copy link",
+    )
 
     for a in soup.find_all("a", href=True):
         href_raw = a["href"].strip().replace("\r", "").replace("\n", "")
@@ -274,15 +306,25 @@ def parse_gdflix_links(html: str, page_url: str) -> list[FinalLink]:
 
         label = _clean_text(a.get_text(" ", strip=True))
         lower_label = label.lower()
-        if not label or "login" in lower_label or "join telegram" in lower_label:
+        if not label or any(word in lower_label for word in skip_words):
             continue
 
-        # Only pick action buttons or known download links
         classes = " ".join(a.get("class") or [])
         is_btn = "btn" in classes
         is_known = any(
             k in lower_label
-            for k in ("telegram", "direct server", "fast cloud", "terabox", "gofile", "drivebot", "pixeldrain", "instant")
+            for k in (
+                "telegram",
+                "direct server",
+                "direct download",
+                "fast cloud",
+                "terabox",
+                "gofile",
+                "drivebot",
+                "hubcloud",
+                "pixeldrain",
+                "instant",
+            )
         )
         if not (is_btn or is_known):
             continue
@@ -292,11 +334,24 @@ def parse_gdflix_links(html: str, page_url: str) -> list[FinalLink]:
             continue
         seen.add(full_url)
 
-        if "telegram" in lower_label or "filesgram" in full_url.lower() or "t.me/" in full_url.lower():
+        if (
+            "telegram" in lower_label
+            or "filesgram" in full_url.lower()
+            or "/tg/" in full_url.lower()
+            or "t.me/" in full_url.lower()
+        ):
             telegram_links.append(FinalLink(label=f"🤖 {label}", url=full_url))
-        elif "direct" in lower_label or "instant" in lower_label or "drivebot" in lower_label:
+        elif (
+            "direct" in lower_label
+            or "instant" in lower_label
+            or "drivebot" in lower_label
+            or "hubcloud" in lower_label
+        ):
             direct_links.append(FinalLink(label=f"⚡ {label}", url=full_url))
         else:
             other_links.append(FinalLink(label=f"☁️ {label}", url=full_url))
 
     return telegram_links + direct_links + other_links
+
+
+parse_gdflix_links = parse_mirror_page
