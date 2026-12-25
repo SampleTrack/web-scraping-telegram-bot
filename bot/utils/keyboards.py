@@ -221,11 +221,6 @@ def final_links_keyboard(
                 f"⚡ {_truncate(link.label, 24)}",
                 callback_data=f"mir:{idx}",
             )
-        elif "gdflix" in link.url.lower() and link.url.startswith("https://"):
-            btn = InlineKeyboardButton(
-                f"📱 {_truncate(link.label, 24)}",
-                web_app=WebAppInfo(url=link.url),
-            )
         else:
             label = link.label
             if not label.startswith(("🤖", "⚡", "☁️", "🌐")):
