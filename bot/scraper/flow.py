@@ -58,8 +58,8 @@ class ScraperFlow:
 
     async def get_mirror_page_links(self, mirror_url: str) -> list[FinalLink]:
         """Step 4 (Premium): Scrape a mirror page (gdflix, hubdrive, hubcloud) for final download links."""
-        html = await self.client.fetch_html(mirror_url)
-        return parse_mirror_page(html, mirror_url)
+        html, final_url = await self.client.fetch_html_with_url(mirror_url)
+        return parse_mirror_page(html, final_url)
 
     async def close(self) -> None:
         await self.client.close()

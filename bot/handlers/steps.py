@@ -24,6 +24,9 @@ from bot.utils.keyboards import (
     movie_list_keyboard,
     upgrade_prompt_keyboard,
 )
+from bot.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 def _format_movie_caption(detail: MovieDetail) -> str:
@@ -597,14 +600,18 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
 
             mirror = FinalLink(**raw_items[idx])
             movie_title = (session.selections.get("movie_title") or {}).get("title", "Movie")
-            final_links = await ctx.scraper.get_mirror_page_links(mirror.url)
+            try:
+                final_links = await ctx.scraper.get_mirror_page_links(mirror.url)
+            except Exception as scrape_exc:
+                logger.warning("Mirror scrape failed for %s: %s", mirror.url, scrape_exc)
+                final_links = []
 
             if not final_links:
                 await safe_edit_or_send(
                     query,
                     f"🎬 **{movie_title}**\n\n"
                     f"⚡ **Mirror:** `{mirror.label}`\n"
-                    "No extra download buttons found—open the mirror directly below:",
+                    "Could not extract direct links automatically—open the mirror directly below:",
                     reply_markup=mirror_final_keyboard(
                         [FinalLink(label=f"🌐 Open {mirror.label}", url=mirror.url)],
                         back_cb="nav:mirrors",

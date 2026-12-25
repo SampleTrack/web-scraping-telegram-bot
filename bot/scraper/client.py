@@ -64,13 +64,36 @@ class ScraperClient:
             )
         return self._client
 
-    async def fetch_html(self, url: str) -> str:
-        """Fetch raw HTML from a URL, raising httpx.HTTPError on failure."""
+    async def fetch_html_with_url(self, url: str) -> tuple[str, str]:
+        """Fetch raw HTML and final redirected URL, falling back to curl_cffi on 403/503."""
         client = await self._get_client()
         logger.debug("Fetching URL: %s", url)
-        response = await client.get(url)
-        response.raise_for_status()
-        return response.text
+        try:
+            response = await client.get(url)
+            if response.status_code in (403, 429, 503):
+                raise httpx.HTTPStatusError(
+                    f"HTTP {response.status_code}",
+                    request=response.request,
+                    response=response,
+                )
+            response.raise_for_status()
+            return response.text, str(response.url)
+        except Exception as httpx_exc:
+            try:
+                from curl_cffi.requests import AsyncSession
+            except ImportError:
+                raise httpx_exc
+
+            logger.info("Retrying %s with curl_cffi Chrome impersonation (%s)", url, httpx_exc)
+            async with AsyncSession(impersonate="chrome", timeout=self._timeout) as session:
+                cf_resp = await session.get(url, allow_redirects=True)
+                cf_resp.raise_for_status()
+                return cf_resp.text, str(cf_resp.url)
+
+    async def fetch_html(self, url: str) -> str:
+        """Fetch raw HTML from a URL, raising on failure."""
+        html, _ = await self.fetch_html_with_url(url)
+        return html
 
     async def close(self) -> None:
         if self._client is not None and not self._client.is_closed:
