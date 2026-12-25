@@ -58,33 +58,41 @@ class ScraperFlow:
         html = await self.client.fetch_html(link_page_url)
         return parse_link_page(html)
 
-    async def get_mirror_page_links(self, mirror_url: str) -> list[FinalLink]:
-        """Step 4 (Premium): Scrape a mirror page (gdflix, hubdrive, hubcloud, drivenext) for final download links."""
-        html, final_url = await self.client.fetch_html_with_url(mirror_url)
+    async def get_mirror_page_links(self, mirror_url: str, max_hops: int = 3) -> list[FinalLink]:
+        """Step 4 (Premium): Auto-follow 1..N mirror hops (DriveNext POST, HubCloud Generate, GDFlix)."""
+        current_url = mirror_url
+        visited: set[str] = set()
 
-        # DriveNext: POST /dl/generate_link.php?token=... then scrape generated page
-        gen_endpoint = extract_drivenext_generate_url(html, final_url)
-        if gen_endpoint:
-            data = await self.client.post_json(gen_endpoint, referer=final_url)
-            if data.get("success") and data.get("url"):
-                gen_html, gen_final_url = await self.client.fetch_html_with_url(data["url"])
-                drivenext_links = parse_drivenext_links(gen_html, gen_final_url)
-                if drivenext_links:
-                    return drivenext_links
+        for _ in range(max_hops):
+            if current_url in visited:
+                break
+            visited.add(current_url)
 
-        links = parse_mirror_page(html, final_url)
+            html, final_url = await self.client.fetch_html_with_url(current_url)
 
-        # HubCloud: if page only has "Generate Direct Download Link" (gamerxyt.com), follow it automatically
-        if len(links) == 1 and (
-            "generate direct download" in links[0].label.lower()
-            or "gamerxyt" in links[0].url.lower()
-        ):
-            html2, final_url2 = await self.client.fetch_html_with_url(links[0].url)
-            generated_links = parse_mirror_page(html2, final_url2)
-            if generated_links:
-                return generated_links
+            # 1. DriveNext: POST /dl/generate_link.php?token=... then scrape generated page
+            gen_endpoint = extract_drivenext_generate_url(html, final_url)
+            if gen_endpoint:
+                data = await self.client.post_json(gen_endpoint, referer=final_url)
+                if data.get("success") and data.get("url"):
+                    gen_html, gen_final_url = await self.client.fetch_html_with_url(data["url"])
+                    drivenext_links = parse_drivenext_links(gen_html, gen_final_url)
+                    if drivenext_links:
+                        return drivenext_links
 
-        return links
+            links = parse_mirror_page(html, final_url)
+
+            # 2. If page has only a single intermediate "Generate..." / gamerxyt link, follow it automatically
+            if len(links) == 1 and (
+                "generate" in links[0].label.lower()
+                or "gamerxyt" in links[0].url.lower()
+            ):
+                current_url = links[0].url
+                continue
+
+            return links
+
+        return []
 
     async def close(self) -> None:
         await self.client.close()

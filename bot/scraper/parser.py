@@ -232,30 +232,107 @@ def parse_movie_detail(html: str, base_url: str) -> MovieDetail:
     )
 
 
+JUNK_HOSTS = (
+    "twitter.com",
+    "x.com",
+    "whatsapp.com",
+    "wa.me",
+    "facebook.com",
+    "fb.com",
+    "instagram.com",
+    "pinterest.com",
+    "reddit.com",
+    "linkedin.com",
+    "youtube.com",
+    "youtu.be",
+    "a-ads.com",
+    "winexch.com",
+    "one.one.one.one",
+    "tinyurl.com",
+    "skybap.site",
+    "howblogs.xyz",
+)
+
+JUNK_LABEL_WORDS = (
+    "login",
+    "logout",
+    "register",
+    "create an account",
+    "join telegram",
+    "telegram group",
+    "how to download",
+    "watch tutorial",
+    "privacy",
+    "terms",
+    "copyright",
+    "dmca",
+    "contact",
+    "policy",
+    "home",
+    "copy link",
+    "share on",
+    "whatsapp",
+    "twitter",
+    "facebook",
+)
+
+MIRROR_PRIORITY = (
+    "gdflix",
+    "drivenext",
+    "hubcloud",
+    "hubdrive",
+    "gofile",
+    "pixeldrain",
+    "buzzheavier",
+    "vikingfile",
+    "send.now",
+    "streamtape",
+)
+
+
+def _is_junk_link(url: str, label: str = "") -> bool:
+    lower_url = url.lower()
+    lower_label = label.lower()
+    if not lower_url.startswith(("http://", "https://")):
+        return True
+    if "t.me/share" in lower_url or "intent/tweet" in lower_url:
+        return True
+    host = urlparse(lower_url).netloc
+    if any(bad in host for bad in JUNK_HOSTS):
+        return True
+    if lower_label and any(word in lower_label for word in JUNK_LABEL_WORDS):
+        return True
+    return False
+
+
+def _mirror_sort_key(link: FinalLink) -> tuple[int, str]:
+    lower_url = link.url.lower()
+    for idx, key in enumerate(MIRROR_PRIORITY):
+        if key in lower_url:
+            return (idx, link.label.lower())
+    return (len(MIRROR_PRIORITY), link.label.lower())
+
+
 def parse_link_page(html: str) -> list[FinalLink]:
-    """Parse an intermediate link-protector page (e.g. howblogs.xyz) into final mirror URLs."""
+    """Parse an intermediate link-protector page (e.g. howblogs.xyz) into sorted, clean mirror URLs."""
     soup = _make_soup(html)
     links: list[FinalLink] = []
     seen: set[str] = set()
 
     for a in soup.find_all("a", href=True):
         href = a["href"].strip().replace("\r", "").replace("\n", "")
-        if not href.startswith(("http://", "https://")):
-            continue
-
-        parsed = urlparse(href)
-        host = parsed.netloc.lower()
-        # Skip internal navigation links on the link-protector site itself
-        if "howblogs.xyz" in host:
+        label_text = _clean_text(a.get_text(" ", strip=True))
+        if _is_junk_link(href, label_text):
             continue
 
         if href in seen:
             continue
         seen.add(href)
 
-        clean_host = host.removeprefix("www.")
+        clean_host = urlparse(href).netloc.lower().removeprefix("www.")
         links.append(FinalLink(label=clean_host or "Download Link", url=href))
 
+    links.sort(key=_mirror_sort_key)
     return links
 
 
@@ -307,7 +384,11 @@ def parse_mirror_page(html: str, page_url: str) -> list[FinalLink]:
 
         label = _clean_text(a.get_text(" ", strip=True))
         lower_label = label.lower()
-        if not label or any(word in lower_label for word in skip_words):
+        if not label:
+            continue
+
+        full_url = urljoin(page_url, href_raw)
+        if _is_junk_link(full_url, label) or full_url in seen:
             continue
 
         classes = " ".join(a.get("class") or [])
@@ -330,9 +411,6 @@ def parse_mirror_page(html: str, page_url: str) -> list[FinalLink]:
         if not (is_btn or is_known):
             continue
 
-        full_url = urljoin(page_url, href_raw)
-        if not full_url.startswith(("http://", "https://")) or full_url in seen:
-            continue
         seen.add(full_url)
 
         if (
