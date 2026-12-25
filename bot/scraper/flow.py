@@ -10,6 +10,7 @@ from bot.scraper.parser import (
     HomeData,
     MovieDetail,
     extract_drivenext_generate_url,
+    extract_meta_or_js_redirect,
     parse_category,
     parse_drivenext_links,
     parse_home,
@@ -58,8 +59,8 @@ class ScraperFlow:
         html = await self.client.fetch_html(link_page_url)
         return parse_link_page(html)
 
-    async def get_mirror_page_links(self, mirror_url: str, max_hops: int = 3) -> list[FinalLink]:
-        """Step 4 (Premium): Auto-follow 1..N mirror hops (DriveNext POST, HubCloud Generate, GDFlix)."""
+    async def get_mirror_page_links(self, mirror_url: str, max_hops: int = 4) -> list[FinalLink]:
+        """Step 4 (Premium): Universal multi-hop auto-resolver for mirror pages."""
         current_url = mirror_url
         visited: set[str] = set()
 
@@ -80,19 +81,31 @@ class ScraperFlow:
                     if drivenext_links:
                         return drivenext_links
 
+            # 2. Extract download buttons from current page
             links = parse_mirror_page(html, final_url)
 
-            # 2. If page has only a single intermediate "Generate..." / gamerxyt link, follow it automatically
-            if len(links) == 1 and (
-                "generate" in links[0].label.lower()
-                or "gamerxyt" in links[0].url.lower()
+            # 3. If single intermediate "Generate / Continue / gamerxyt" button, follow it automatically
+            if len(links) == 1 and any(
+                k in links[0].label.lower() or k in links[0].url.lower()
+                for k in ("generate", "continue", "get link", "gamerxyt")
             ):
                 current_url = links[0].url
                 continue
 
-            return links
+            if links:
+                return links
+
+            # 4. If no buttons found yet, follow <meta refresh> or simple JS redirect
+            redirect_url = extract_meta_or_js_redirect(html, final_url)
+            if redirect_url and redirect_url not in visited:
+                current_url = redirect_url
+                continue
+
+            return []
 
         return []
+
+    resolve_mirror_auto = get_mirror_page_links
 
     async def close(self) -> None:
         await self.client.close()

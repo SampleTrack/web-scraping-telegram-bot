@@ -344,6 +344,11 @@ SCRAPABLE_MIRROR_HOSTS = (
     "drivenext",
     "multicloudlinks",
     "gamerxyt",
+    "gofile",
+    "pixeldrain",
+    "buzzheavier",
+    "vikingfile",
+    "send.now",
 )
 
 
@@ -351,6 +356,28 @@ def is_scrapable_mirror(url: str) -> bool:
     """Return True if the mirror URL is an intermediate page with final download buttons."""
     host = urlparse(url).netloc.lower()
     return any(key in host for key in SCRAPABLE_MIRROR_HOSTS)
+
+
+def extract_meta_or_js_redirect(html: str, page_url: str) -> str | None:
+    """Detect simple <meta http-equiv='refresh'> or window.location redirects."""
+    meta_match = re.search(
+        r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]+content=["\'][^"\']*url=([^"\'>\s]+)',
+        html,
+        re.IGNORECASE,
+    )
+    if meta_match:
+        return urljoin(page_url, meta_match.group(1).strip())
+
+    js_match = re.search(
+        r'window\.location(?:\.href)?\s*=\s*["\'](https?://[^"\']+|/[^"\']+)["\']',
+        html,
+        re.IGNORECASE,
+    )
+    if js_match:
+        target = urljoin(page_url, js_match.group(1).strip())
+        if not _is_junk_link(target):
+            return target
+    return None
 
 
 def parse_mirror_page(html: str, page_url: str) -> list[FinalLink]:
@@ -425,6 +452,11 @@ def parse_mirror_page(html: str, page_url: str) -> list[FinalLink]:
             or "instant" in lower_label
             or "drivebot" in lower_label
             or "hubcloud" in lower_label
+            or "fsl" in lower_label
+            or "r2.dev" in full_url.lower()
+            or "r2.cloudflarestorage" in full_url.lower()
+            or "workers.dev" in full_url.lower()
+            or full_url.lower().endswith((".mkv", ".mp4", ".avi", ".zip"))
         ):
             direct_links.append(FinalLink(label=f"⚡ {label}", url=full_url))
         else:
