@@ -71,6 +71,12 @@ class Database:
             expireAfterSeconds=session_ttl_seconds,
             name="session_ttl_idx",
         )
+        inline_cache = self.database["inline_cache"]
+        await inline_cache.create_index(
+            "created_at",
+            expireAfterSeconds=86400,
+            name="inline_cache_ttl_idx",
+        )
 
     async def close(self) -> None:
         """Close the MongoDB client connection."""

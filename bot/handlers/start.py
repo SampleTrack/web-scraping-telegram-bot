@@ -7,12 +7,20 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 
 from bot.client import BotContext
-from bot.database import SessionRepository, SettingsRepository, UserRepository
+from bot.database import (
+    InlineCacheRepository,
+    SessionRepository,
+    SettingsRepository,
+    UserRepository,
+)
+from bot.plans import PAYMENT_TERMS
 from bot.utils.keyboards import (
     MOVIES_PER_PAGE,
     back_home_keyboard,
     home_keyboard,
+    movie_detail_keyboard,
     movie_list_keyboard,
+    premium_plans_keyboard,
 )
 from bot.utils.logger import LOG_FILE, get_logger
 
@@ -97,7 +105,7 @@ async def _run_search(client: Client, ctx: BotContext, message: Message, query_t
 
     try:
         base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
-        result = await ctx.scraper.search_movies(query_text, base_url)
+        result, effective_query = await ctx.scraper.search_movies_smart(query_text, base_url)
         movies = result.movies
         if not movies:
             await status_msg.edit_text(
@@ -115,13 +123,13 @@ async def _run_search(client: Client, ctx: BotContext, message: Message, query_t
             options_cache=[{"title": m.title, "url": m.url} for m in movies],
             selections={
                 "back_cb": {"cb": "search:page:0"},
-                "search_query": {"q": query_text},
+                "search_query": {"q": effective_query},
             },
         )
 
         next_cb = "search:page:1" if total_pages > 1 else None
         await status_msg.edit_text(
-            f"🔍 **Search Results for:** `{query_text}` (Page 1/{total_pages})\nSelect a movie:",
+            f"🔍 **Search Results for:** `{effective_query}` (Page 1/{total_pages})\nSelect a movie:",
             reply_markup=movie_list_keyboard(
                 slice_movies,
                 start_index=0,
@@ -152,6 +160,69 @@ def register_start_handlers(app: Client, ctx: BotContext) -> None:
             await SessionRepository.create_or_reset_session(user.id)
             if is_new:
                 await _notify_new_user(client, ctx, message)
+
+        args = (message.text or "").split(maxsplit=1)
+        payload = args[1].strip() if len(args) > 1 else ""
+
+        if payload == "premium":
+            await message.reply_text(
+                "💎 **Upgrade to Premium**\n\n"
+                "**Premium Benefits:**\n"
+                "• Unlimited daily mirror-link unlocks\n"
+                "• **Inline Search (`@bot <movie>`)** in any Telegram chat\n"
+                "• Priority **🤖 Telegram File** & **⚡ Direct Server** links\n\n"
+                f"{PAYMENT_TERMS}\n\n"
+                "Choose a plan below:",
+                reply_markup=premium_plans_keyboard(),
+                quote=True,
+            )
+            return
+
+        if payload.startswith("mv_") and user_id:
+            token = payload[3:]
+            movie_url = await InlineCacheRepository.get_movie_url(token)
+            if movie_url:
+                try:
+                    base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
+                    detail = await ctx.scraper.get_movie_detail(movie_url, base_url)
+                    await SessionRepository.update_step_state(
+                        user_id,
+                        current_step=3,
+                        selections={
+                            "movie_url": {"url": movie_url},
+                            "movie_title": {"title": detail.title},
+                            "back_cb": {"cb": "nav:home"},
+                            "actions": {
+                                "items": [
+                                    {
+                                        "label": a.label,
+                                        "url": a.url,
+                                        "is_direct_link": a.is_direct_link,
+                                    }
+                                    for a in detail.actions
+                                ]
+                            },
+                        },
+                    )
+                    lines = [f"🎬 **{detail.title}**", ""]
+                    for key in ("Genre", "Size", "Language", "Quality", "Format", "Release Date", "Stars", "Story"):
+                        val = detail.info.get(key)
+                        if val:
+                            if key == "Story" and len(val) > 260:
+                                val = val[:257].rstrip() + "..."
+                            lines.append(f"**{key}:** {val}")
+                    watch = [a for a in detail.actions if a.is_direct_link and "watch online" in a.label.lower()]
+                    if watch:
+                        lines.extend(["", f"▶️ **WATCH ONLINE:** {watch[0].url}"])
+                    caption = "\n".join(lines)[:1020]
+                    kb = movie_detail_keyboard(detail.actions, back_cb="nav:home")
+                    if detail.poster_url:
+                        await message.reply_photo(photo=detail.poster_url, caption=caption, reply_markup=kb, quote=True)
+                    else:
+                        await message.reply_text(caption, reply_markup=kb, disable_web_page_preview=True, quote=True)
+                    return
+                except Exception as exc:
+                    logger.warning("Deep-link movie load failed for %s: %s", token, exc)
 
         base_url = await SettingsRepository.get_base_url(ctx.config.base_url)
         await message.reply_text(

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import secrets
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorCollection
@@ -443,3 +444,29 @@ class PaymentRepository:
             "total_payments": int(agg[0]["total_payments"]),
             "total_stars": int(agg[0]["total_stars"]),
         }
+
+
+class InlineCacheRepository:
+    """Stores short-lived token -> movie_url mappings for inline search deep-links."""
+
+    @staticmethod
+    def _collection() -> AsyncIOMotorCollection:
+        return db.database["inline_cache"]
+
+    @classmethod
+    async def save_movie_url(cls, movie_url: str, title: str) -> str:
+        token = secrets.token_urlsafe(8)
+        await cls._collection().insert_one(
+            {
+                "_id": token,
+                "url": movie_url,
+                "title": title,
+                "created_at": _utc_now(),
+            }
+        )
+        return token
+
+    @classmethod
+    async def get_movie_url(cls, token: str) -> str | None:
+        doc = await cls._collection().find_one({"_id": token})
+        return str(doc["url"]) if doc and doc.get("url") else None

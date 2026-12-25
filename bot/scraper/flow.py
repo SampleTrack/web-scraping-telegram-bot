@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from urllib.parse import quote_plus, urlparse, urlunparse
 
 from bot.scraper.client import ScraperClient, normalize_url
@@ -21,6 +22,25 @@ from bot.scraper.parser import (
 from bot.utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+_SEARCH_NOISE_RE = re.compile(
+    r"\b("
+    r"send|me|find|search|give|get|show|please|pls|plz|"
+    r"movie|movies|film|films|full|download|watch|online|link|links|"
+    r"hd|hdrip|web-dl|webdl|hdtc|bluray|480p|720p|1080p|4k|hevc|x264|x265|dual|audio|"
+    r"hindi|dubbed|english|urdu|bengali|tamil|telugu|punjabi|marathi|gujarati"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def clean_search_query(raw: str) -> str:
+    """Strip conversational filler and quality/format noise so search matches movie titles."""
+    cleaned = _SEARCH_NOISE_RE.sub(" ", raw or "")
+    cleaned = re.sub(r"[^\w\s\-:]", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or (raw or "").strip()
 
 
 class ScraperFlow:
@@ -47,6 +67,32 @@ class ScraperFlow:
         url = f"{base}/search.php?search={quote_plus(query.strip())}&cat=All"
         html = await self.client.fetch_html(url)
         return parse_category(html, base_url)
+
+    async def search_movies_smart(self, raw_query: str, base_url: str) -> tuple[CategoryPage, str]:
+        """Smart search: cleans conversational/quality noise and falls back to broader keywords."""
+        cleaned = clean_search_query(raw_query)
+        candidates: list[str] = []
+        if cleaned:
+            candidates.append(cleaned)
+
+        no_year = re.sub(r"\b(19|20)\d{2}\b", " ", cleaned).strip()
+        no_year = re.sub(r"\s+", " ", no_year)
+        if no_year and no_year not in candidates and len(no_year) >= 2:
+            candidates.append(no_year)
+
+        words = [w for w in no_year.split() if len(w) >= 3]
+        if len(words) > 1:
+            longest = max(words, key=len)
+            if longest not in candidates:
+                candidates.append(longest)
+
+        last_page = CategoryPage(title=f"Search: {cleaned}")
+        for cand in candidates:
+            page = await self.search_movies(cand, base_url)
+            if page.movies:
+                return page, cand
+            last_page = page
+        return last_page, cleaned
 
     async def get_movie_detail(self, movie_url: str, base_url: str) -> MovieDetail:
         """Step 2: Fetch and parse a movie's poster, metadata, and download/watch actions."""

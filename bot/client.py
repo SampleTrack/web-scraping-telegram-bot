@@ -20,6 +20,7 @@ def create_bot_client(config: Config) -> Client:
 class BotContext:
     """Holds shared runtime dependencies for handlers."""
 
-    def __init__(self, config: Config, scraper: ScraperFlow) -> None:
+    def __init__(self, config: Config, scraper: ScraperFlow, bot_username: str = "") -> None:
         self.config = config
         self.scraper = scraper
+        self.bot_username = bot_username

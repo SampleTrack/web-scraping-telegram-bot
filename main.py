@@ -34,6 +34,7 @@ async def main() -> None:
     try:
         await app.start()
         me = await app.get_me()
+        ctx.bot_username = me.username or ""
         logger.info("Bot started as @%s (id=%s)", me.username, me.id)
         reminder_task = asyncio.create_task(expiry_reminder_loop(app))
         await idle()
