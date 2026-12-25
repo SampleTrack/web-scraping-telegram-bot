@@ -12,11 +12,13 @@ class PremiumPlan:
     badge: str
 
 
+# Aligned with Telegram's purchasable Star packages (100, 250, 750 Stars).
+# 7d (75 Stars) acts as a decoy so users naturally pick 30d (100 Stars - exact minimum bundle).
 PREMIUM_PLANS: tuple[PremiumPlan, ...] = (
-    PremiumPlan(plan_id="7d", title="7 Days Starter", days=7, stars=50, badge="⭐"),
-    PremiumPlan(plan_id="30d", title="30 Days Monthly", days=30, stars=150, badge="🔥"),
-    PremiumPlan(plan_id="90d", title="90 Days Quarterly", days=90, stars=399, badge="💎"),
-    PremiumPlan(plan_id="365d", title="365 Days Yearly", days=365, stars=1299, badge="👑"),
+    PremiumPlan(plan_id="7d", title="7 Days Trial", days=7, stars=75, badge="⭐"),
+    PremiumPlan(plan_id="30d", title="30 Days (Most Popular)", days=30, stars=100, badge="🔥"),
+    PremiumPlan(plan_id="90d", title="90 Days (Best Value)", days=90, stars=250, badge="💎"),
+    PremiumPlan(plan_id="365d", title="365 Days (VIP Yearly)", days=365, stars=750, badge="👑"),
 )
 
 PLANS_BY_ID: dict[str, PremiumPlan] = {plan.plan_id: plan for plan in PREMIUM_PLANS}

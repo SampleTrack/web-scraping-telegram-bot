@@ -52,8 +52,10 @@ def _premium_menu_text() -> str:
         "💎 **Upgrade to Premium**\n\n"
         "**Premium Benefits:**\n"
         "• Unlimited daily mirror-link unlocks\n"
-        "• Priority **🤖 Telegram File** & **⚡ Direct Server** links extracted automatically\n"
-        "• Instant automatic activation via **Telegram Stars (⭐)**\n\n"
+        "• **Inline Search (`@BraveWebdlBot <movie>`)** in any chat\n"
+        "• Auto-extracted **🤖 Telegram File** & **⚡ Direct Server** links\n"
+        "• Instant activation via **Telegram Stars (⭐)**\n\n"
+        "🔥 **Best Pick:** **30 Days = 100 ⭐** *(exact 100-Star pack, 4× more days than 7d for just +25 ⭐)*\n\n"
         f"{PAYMENT_TERMS}\n\n"
         "Choose a plan below:"
     )

@@ -1,152 +1,100 @@
 # Web Scraping Telegram Bot
 
-A Telegram bot built with **Python** and **Pyrofork** that turns a multi-step website workflow into an interactive inline-button flow inside Telegram—allowing users to navigate through each step via bot buttons and receive the final page/result directly in chat.
+An async **Python + Pyrofork** Telegram bot that converts a multi-step movie/download website into a fast, ad-free inline-button experience inside Telegram—complete with smart relevance search, Premium inline search, multi-hop mirror extraction, **Telegram Stars (`⭐ XTR`)** monetization, and **Render + MongoDB + UptimeRobot** support.
 
-## Tech Stack
-
-- **Bot Framework:** Python 3.11+ with `pyrofork` (async Pyrogram fork)
-- **Web Scraping:** `httpx` (`AsyncClient` with cookie/session persistence) + `beautifulsoup4` + `lxml`
-- **Database:** MongoDB Atlas (Free Tier) via `motor` (async driver)
-- **Hosting & Keep-Alive:** Render (Free Web Service) + `aiohttp` health-check endpoint + UptimeRobot
+> For the full folder blueprint, Mermaid architecture diagrams, and original 6-phase build roadmap, see [PLAN.md](PLAN.md). For release history, see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## Architecture & Flow Plan
+## How the Code Works
 
-### System Architecture
-
-```mermaid
-flowchart TD
-    User["Telegram User"] <-->|"Commands & Inline Buttons"| Bot["Pyrofork Bot (bot/client.py)"]
-    Bot --> Handlers["Handlers (bot/handlers/)"]
-    Handlers -->|"Read/Save Step State"| DB["MongoDB Free Tier (bot/database/)"]
-    Handlers -->|"Run Step Action"| Flow["Scraper Flow (bot/scraper/flow.py)"]
-    Flow -->|"Async HTTP + Cookies"| HttpClient["httpx AsyncClient (bot/scraper/client.py)"]
-    HttpClient <-->|"Multi-Step Requests"| TargetSite["Target Website (e.g. abc.com)"]
-    Flow -->|"Extract Options / Final Data"| Parser["HTML Parser (bot/scraper/parser.py)"]
-    Uptime["UptimeRobot"] -->|"GET / (Every 5 min)"| WebServer["aiohttp Health Server (bot/web/server.py)"]
-```
-
-### Multi-Step User Flow
-
-```mermaid
-sequenceDiagram
-    participant U as User
-    participant B as Telegram Bot
-    participant DB as MongoDB
-    participant S as Scraper (httpx + bs4)
-    participant W as Target Website
-
-    U->>B: /start
-    B->>DB: Initialize/reset user session
-    B->>S: Fetch Step 1 options
-    S->>W: GET /step-1
-    W-->>S: HTML + Session Cookies
-    S-->>B: Parsed Step 1 choices
-    B-->>U: Send Step 1 Inline Buttons
-
-    U->>B: Click Step 1 Button (callback_data)
-    B->>DB: Save Step 1 selection & cookies
-    B->>S: Submit Step 1 -> Fetch Step 2
-    S->>W: POST/GET /step-2 (with cookies)
-    W-->>S: HTML for Step 2
-    S-->>B: Parsed Step 2 choices
-    B-->>U: Edit message with Step 2 Inline Buttons
-
-    U->>B: Click Final Step Button
-    B->>S: Fetch Final Page
-    S->>W: GET /final-page
-    W-->>S: Final Page HTML/Data
-    S-->>B: Extracted Final Result / Link
-    B-->>U: Send Final Page Result (+ Back / Restart buttons)
-```
+1. **Async Entrypoint (`main.py`):** Starts the `aiohttp` health-check server (`/` and `/health`), connects to MongoDB via `motor`, launches the Pyrofork bot client, and starts the hourly 24-hour Premium expiry reminder loop.
+2. **Dynamic Scraping Engine (`bot/scraper/`):**
+   - `client.py` uses `httpx.AsyncClient` (with `curl_cffi` Chrome TLS fallback) and rewrites relative/old-mirror paths to the active `base_url` stored in MongoDB.
+   - `parser.py` & `flow.py` scrape Homepage sections, Categories, Movie Details, `howblogs.xyz` mirror lists (filtered to Tier 1 & 2 hosts), and multi-hop mirror pages (DriveNext `POST` link generation, HubCloud `gamerxyt` follow, HubDrive).
+3. **Interactive Bot UI (`bot/handlers/` & `bot/utils/keyboards.py`):**
+   - Edits messages in place (including photo captions) to keep chats clean and clutter-free.
+   - Replies to user commands/searches with `quote=True`.
+   - Stores short-lived session state and inline deep-link tokens in MongoDB with automatic TTL cleanup.
 
 ---
 
-## Project Folder & File Plan
+## Main Features
 
-```text
-web-scraping-telegram-bot/
-├── bot/
-│   ├── __init__.py
-│   ├── client.py              # Pyrofork Client initialization & plugin loading
-│   ├── config.py              # Environment variables & validation (API_ID, BOT_TOKEN, MONGO_URI, etc.)
-│   ├── database/
-│   │   ├── __init__.py
-│   │   ├── mongo.py           # Motor async MongoDB connection, ping, & TTL indexes
-│   │   └── models.py          # User profile & multi-step session state CRUD helpers
-│   ├── handlers/
-│   │   ├── __init__.py
-│   │   ├── start.py           # /start, /help, and main menu command handlers
-│   │   ├── steps.py           # CallbackQuery handlers for Step 1 -> Step N -> Final Page + Back/Restart
-│   │   └── errors.py          # Graceful error & session-expired handling
-│   ├── scraper/
-│   │   ├── __init__.py
-│   │   ├── client.py          # Async httpx client factory with headers, timeouts, & cookie handling
-│   │   ├── parser.py          # BeautifulSoup/lxml extractors for each page's buttons, tokens, and final output
-│   │   └── flow.py            # Step-by-step orchestration connecting URLs, form payloads, and parsers
-│   ├── utils/
-│   │   ├── __init__.py
-│   │   ├── keyboards.py       # Dynamic InlineKeyboardMarkup builders (with pagination & Back/Home buttons)
-│   │   └── logger.py          # Structured console logging configuration
-│   └── web/
-│       ├── __init__.py
-│       └── server.py          # Lightweight aiohttp server (GET / -> 200 OK) for Render & UptimeRobot
-├── main.py                    # Application entrypoint (starts aiohttp, MongoDB, and Pyrofork)
-├── requirements.txt           # Pinned Python dependencies
-├── render.yaml                # Render Free Web Service blueprint
-├── .env.example               # Sample environment variables
-├── .gitignore                 # Ignore .env, __pycache__, *.session, logs
-└── README.md                  # Project documentation & development plan
-```
+- **3-Path Browsing:** **🔥 Most Popular Movies**, **🆕 Latest Updated Movies** (paginated), and **📁 Categories** (2-column folder grid with page navigation).
+- **Smart Relevance Search (`/search` or direct text):** Strips filler/quality words (e.g., `"send me King 2026 1080p hindi download"`) and ranks exact title + matching year results at **#1**.
+- **Premium Inline Search (`@BotUsername <movie>`):** Premium users can search and share movie cards in any Telegram chat with `🎬 Get Poster & Links` deep-links.
+- **Movie Detail Card:** Sends the poster photo, metadata (`Genre`, `Size`, `Language`, `Quality`, `Format`, `Release Date`, `Stars`, `Story`), **`WATCH ONLINE`** link in caption, and server buttons below.
+- **Tier 1 & 2 Mirror Filtering + Auto-Extraction:**
+  - Shows only reliable Tier 1 & 2 hosts (`gdflix`, `drivenext`, `hubcloud`, `gofile`, `pixeldrain`, `hubdrive`, `buzzheavier`, `vikingfile`, `send.now`, `streamtape`), sorted best-first.
+  - **Premium users** can click `⚡ drivenext`, `⚡ hubcloud`, and `⚡ hubdrive` inside the bot to auto-extract final **`🤖 Telegram File` / `DL TGDL Server`** links (always shown in text too) and **`⚡ Direct Server`** links.
+- **Freemium + Telegram Stars (`⭐ XTR`) Monetization:**
+  - Free users get **50 mirror unlocks/day** (`FREE_DAILY_LIMIT`) with a live remaining counter shown in text.
+  - Automated **Telegram Stars** checkout (`7d: 75 ⭐`, `30d: 100 ⭐`, `90d: 250 ⭐`, `365d: 750 ⭐`) with instant activation, non-refundable terms, `LOG_CHANNEL_ID` payment receipts, and 24-hour pre-expiry renewal reminders.
+- **Admin Controls & Observability:**
+  - Dynamic domain switching (`/seturl` or sending a URL directly), `/log` file download, `/stats` analytics & Stars revenue, `/userinfo`, `/addpremium`, `/removepremium`, and automatic new-user alerts to `LOG_CHANNEL_ID`.
 
 ---
 
-## Code Writing Plan (Step-by-Step)
+## Bot Commands
 
-### Phase 1: Project Setup & Configuration
-1. Create `.gitignore`, `.env.example`, and `requirements.txt` (`pyrofork`, `tgcrypto`, `httpx`, `beautifulsoup4`, `lxml`, `motor`, `aiohttp`, `python-dotenv`).
-2. Implement `bot/utils/logger.py` for clean logging across bot, scraper, and web server.
-3. Implement `bot/config.py` to load and validate `API_ID`, `API_HASH`, `BOT_TOKEN`, `MONGO_URI`, `BASE_URL`, and `PORT`.
-
-### Phase 2: Database Layer (MongoDB)
-1. Implement `bot/database/mongo.py` using `motor.motor_asyncio.AsyncIOMotorClient`.
-2. Create a TTL index on the `sessions` collection so old user step states auto-expire.
-3. Implement `bot/database/models.py` for saving/loading:
-   - Current step number
-   - Selected parameters from previous steps
-   - Serialized cookies/tokens needed by the website between steps
-
-### Phase 3: Web Scraper Engine
-1. Implement `bot/scraper/client.py` with a reusable `httpx.AsyncClient` (browser-like `User-Agent`, redirects enabled, sensible timeouts, retry on transient network errors).
-2. Implement `bot/scraper/parser.py` with dedicated functions per page (e.g., `parse_step_1`, `parse_step_2`, `parse_final_page`) using `BeautifulSoup(..., "lxml")`.
-3. Implement `bot/scraper/flow.py` to tie together requests, cookies/CSRF tokens, and parsers for each step.
-
-### Phase 4: Telegram Bot UI & Handlers
-1. Implement `bot/utils/keyboards.py` to convert scraped options into Telegram inline buttons (with short callback IDs, pagination if a list is long, plus **Back** and **Restart** buttons).
-2. Implement `bot/handlers/start.py` for `/start` and `/help`.
-3. Implement `bot/handlers/steps.py` to handle `CallbackQuery` events, update MongoDB state, call `scraper/flow.py`, and edit the message smoothly with a "Loading..." state.
-4. Implement `bot/handlers/errors.py` for user-friendly error messages if the website is down or a session expires.
-
-### Phase 5: Render Keep-Alive & Entrypoint
-1. Implement `bot/web/server.py` with `aiohttp` serving `GET /` on `0.0.0.0:$PORT`.
-2. Implement `main.py` to run the `aiohttp` server, connect MongoDB, and start Pyrofork in the same `asyncio` event loop (with clean shutdown handling).
-3. Add `render.yaml` for one-click Render Free Web Service deployment.
-
-### Phase 6: Testing & Deployment
-1. Test the scraper flow against the target website locally.
-2. Test inline button navigation end-to-end in Telegram.
-3. Deploy to Render, configure environment variables, and point UptimeRobot to the Render URL.
-
----
-
-## Environment Variables
-
-| Variable | Description |
+### User Commands
+| Command | Description |
 | :--- | :--- |
-| `API_ID` | Telegram API ID from [my.telegram.org](https://my.telegram.org) |
-| `API_HASH` | Telegram API Hash from [my.telegram.org](https://my.telegram.org) |
-| `BOT_TOKEN` | Bot token from [@BotFather](https://t.me/BotFather) |
-| `MONGO_URI` | MongoDB Atlas connection string |
-| `BASE_URL` | Target website base URL (e.g., `https://abc.com`) |
-| `PORT` | HTTP port for Render health check (default: `8080`) |
+| `/start` | Open Home UI (or handle deep-link `/start mv_<token>` / `/start premium`) |
+| `/search <query>` | Search movies by title/year (or send any text directly in chat) |
+| `/plan` / `/myplan` | Check Free daily quota or Premium expiry countdown |
+| `/premium` / `/buy` | View Telegram Stars plans and upgrade/renew |
+| `/help` | Usage guide and available commands |
+| `@BotUsername <query>` | *(Premium)* Inline movie search in any chat |
+
+### Admin Commands *(Restricted to `ADMIN_IDS`)*
+| Command | Description |
+| :--- | :--- |
+| `/seturl <url>` | Update the active website domain in MongoDB (or send URL directly) |
+| `/log` / `/logs` | Download rotating `logs/bot.log` file |
+| `/stats` | View total users, active Premium, today's unlocks, and Stars revenue |
+| `/userinfo <user_id>` | Inspect a user's plan, expiry, and usage |
+| `/addpremium <user_id> <days>` | Grant or extend Premium for a user |
+| `/removepremium <user_id>` | Revoke a user's Premium plan |
+
+---
+
+## How to Deploy (Render + MongoDB + UptimeRobot)
+
+### 1. MongoDB Atlas (Free Tier)
+1. Create a free **M0** cluster on [MongoDB Atlas](https://www.mongodb.com/atlas).
+2. Under **Network Access**, add `0.0.0.0/0` so Render can connect.
+3. Copy your `mongodb+srv://...` connection string for `MONGO_URI`.
+
+### 2. Enable Telegram Inline Mode
+1. Open [@BotFather](https://t.me/BotFather) → `/setinline` → select your bot → set a placeholder (e.g., `Search movies...`).
+
+### 3. Deploy on Render (Free Web Service)
+1. Push your code to GitHub (or connect `SampleTrack/web-scraping-telegram-bot`).
+2. On [Render](https://render.com), click **New + → Web Service** (or **Blueprint** using `render.yaml`).
+3. Configure:
+   - **Runtime:** `Python 3`
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `python main.py`
+   - **Health Check Path:** `/health`
+4. Add Environment Variables:
+   - `API_ID`, `API_HASH` (from [my.telegram.org](https://my.telegram.org))
+   - `BOT_TOKEN` (from `@BotFather`)
+   - `MONGO_URI`, `MONGO_DB_NAME` (e.g., `web_scraper_bot`)
+   - `BASE_URL` (e.g., `https://new7.skymovieshd.clinic`)
+   - `ADMIN_IDS` (comma-separated Telegram user IDs)
+   - `LOG_CHANNEL_ID` (optional channel ID `-100...` with bot added as admin)
+   - `FREE_DAILY_LIMIT` (default: `50`)
+   - `LOG_LEVEL` (`INFO`)
+
+### 4. UptimeRobot Keep-Alive
+1. Create an **HTTP(s)** monitor in [UptimeRobot](https://uptimerobot.com) pointing to `https://<your-render-app>.onrender.com/health` every **5 minutes**.
+
+---
+
+## End Credits
+
+- **Built by:** [SampleTrack](https://github.com/SampleTrack)
+- **Core Stack:** [Pyrofork](https://github.com/Mayuri-Chan/pyrofork) · [httpx](https://www.python-httpx.org/) · [curl_cffi](https://github.com/lexiforest/curl_cffi) · [BeautifulSoup4](https://www.crummy.com/software/BeautifulSoup/) · [Motor (MongoDB)](https://motor.readthedocs.io/) · [aiohttp](https://docs.aiohttp.org/)
+- **Hosting & Monitoring:** [Render](https://render.com) · [MongoDB Atlas](https://www.mongodb.com/atlas) · [UptimeRobot](https://uptimerobot.com)
