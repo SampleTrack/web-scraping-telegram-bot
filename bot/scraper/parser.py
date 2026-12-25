@@ -264,6 +264,7 @@ SCRAPABLE_MIRROR_HOSTS = (
     "hubdrive",
     "hubcloud",
     "drivehub",
+    "drivenext",
     "multicloudlinks",
     "gamerxyt",
 )
@@ -355,3 +356,45 @@ def parse_mirror_page(html: str, page_url: str) -> list[FinalLink]:
 
 
 parse_gdflix_links = parse_mirror_page
+
+
+def extract_drivenext_generate_url(html: str, page_url: str) -> str | None:
+    """Find DriveNext's POST /dl/generate_link.php?token=... endpoint in page HTML."""
+    match = re.search(r"(/dl/generate_link\.php\?token=[^'\"\s]+)", html)
+    if not match:
+        return None
+    return urljoin(page_url, match.group(1))
+
+
+def parse_drivenext_links(html: str, page_url: str) -> list[FinalLink]:
+    """Parse DriveNext generated download buttons (Photo 5)."""
+    soup = _make_soup(html)
+    telegram_links: list[FinalLink] = []
+    direct_links: list[FinalLink] = []
+    other_links: list[FinalLink] = []
+    seen: set[str] = set()
+
+    for a in soup.select("a.dl-provider-btn[href]"):
+        href_raw = a["href"].strip().replace("\r", "").replace("\n", "")
+        if not href_raw or href_raw.startswith("#"):
+            continue
+
+        name_el = a.select_one(".dl-provider-name")
+        label = _clean_text(name_el.get_text(" ", strip=True) if name_el else a.get_text(" ", strip=True))
+        if not label:
+            continue
+
+        full_url = urljoin(page_url, href_raw)
+        if not full_url.startswith(("http://", "https://")) or full_url in seen:
+            continue
+        seen.add(full_url)
+
+        lower_label = label.lower()
+        if "tgdl" in lower_label or "telegram" in lower_label:
+            telegram_links.append(FinalLink(label=f"🤖 {label}", url=full_url))
+        elif "fast dl" in lower_label or "instant" in lower_label or "zipdisk" in lower_label or "tr server" in lower_label:
+            direct_links.append(FinalLink(label=f"⚡ {label}", url=full_url))
+        else:
+            other_links.append(FinalLink(label=f"☁️ {label}", url=full_url))
+
+    return telegram_links + direct_links + other_links

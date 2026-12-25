@@ -9,7 +9,9 @@ from bot.scraper.parser import (
     FinalLink,
     HomeData,
     MovieDetail,
+    extract_drivenext_generate_url,
     parse_category,
+    parse_drivenext_links,
     parse_home,
     parse_link_page,
     parse_mirror_page,
@@ -57,9 +59,32 @@ class ScraperFlow:
         return parse_link_page(html)
 
     async def get_mirror_page_links(self, mirror_url: str) -> list[FinalLink]:
-        """Step 4 (Premium): Scrape a mirror page (gdflix, hubdrive, hubcloud) for final download links."""
+        """Step 4 (Premium): Scrape a mirror page (gdflix, hubdrive, hubcloud, drivenext) for final download links."""
         html, final_url = await self.client.fetch_html_with_url(mirror_url)
-        return parse_mirror_page(html, final_url)
+
+        # DriveNext: POST /dl/generate_link.php?token=... then scrape generated page
+        gen_endpoint = extract_drivenext_generate_url(html, final_url)
+        if gen_endpoint:
+            data = await self.client.post_json(gen_endpoint, referer=final_url)
+            if data.get("success") and data.get("url"):
+                gen_html, gen_final_url = await self.client.fetch_html_with_url(data["url"])
+                drivenext_links = parse_drivenext_links(gen_html, gen_final_url)
+                if drivenext_links:
+                    return drivenext_links
+
+        links = parse_mirror_page(html, final_url)
+
+        # HubCloud: if page only has "Generate Direct Download Link" (gamerxyt.com), follow it automatically
+        if len(links) == 1 and (
+            "generate direct download" in links[0].label.lower()
+            or "gamerxyt" in links[0].url.lower()
+        ):
+            html2, final_url2 = await self.client.fetch_html_with_url(links[0].url)
+            generated_links = parse_mirror_page(html2, final_url2)
+            if generated_links:
+                return generated_links
+
+        return links
 
     async def close(self) -> None:
         await self.client.close()

@@ -95,6 +95,37 @@ class ScraperClient:
         html, _ = await self.fetch_html_with_url(url)
         return html
 
+    async def post_json(self, url: str, *, referer: str | None = None) -> dict:
+        """Send a POST request and return parsed JSON, falling back to curl_cffi on 403/503."""
+        client = await self._get_client()
+        headers: dict[str, str] = {}
+        if referer:
+            parsed = urlparse(referer)
+            headers["Referer"] = referer
+            headers["Origin"] = f"{parsed.scheme}://{parsed.netloc}"
+
+        try:
+            response = await client.post(url, headers=headers)
+            if response.status_code in (403, 429, 503):
+                raise httpx.HTTPStatusError(
+                    f"HTTP {response.status_code}",
+                    request=response.request,
+                    response=response,
+                )
+            response.raise_for_status()
+            return response.json()
+        except Exception as httpx_exc:
+            try:
+                from curl_cffi.requests import AsyncSession
+            except ImportError:
+                raise httpx_exc
+
+            logger.info("Retrying POST %s with curl_cffi (%s)", url, httpx_exc)
+            async with AsyncSession(impersonate="chrome", timeout=self._timeout) as session:
+                cf_resp = await session.post(url, headers=headers, allow_redirects=True)
+                cf_resp.raise_for_status()
+                return cf_resp.json()
+
     async def close(self) -> None:
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
