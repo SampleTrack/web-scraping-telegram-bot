@@ -51,6 +51,7 @@ class Config:
     base_url: str
     admin_ids: tuple[int, ...]
     log_channel_id: int | None
+    free_daily_limit: int
     port: int
     log_level: str
 
@@ -66,6 +67,7 @@ class Config:
             base_url=os.getenv("BASE_URL", "https://new7.skymovieshd.clinic").strip().rstrip("/"),
             admin_ids=_parse_admin_ids(os.getenv("ADMIN_IDS", "")),
             log_channel_id=_parse_optional_int(os.getenv("LOG_CHANNEL_ID", "")),
+            free_daily_limit=max(1, int(os.getenv("FREE_DAILY_LIMIT", "50").strip() or "50")),
             port=int(os.getenv("PORT", "8080").strip() or "8080"),
             log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
         )

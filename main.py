@@ -8,6 +8,7 @@ from bot.client import BotContext, create_bot_client
 from bot.config import Config
 from bot.database import db
 from bot.handlers import register_all_handlers
+from bot.handlers.premium import expiry_reminder_loop
 from bot.scraper import ScraperFlow
 from bot.utils.logger import get_logger, setup_logging
 from bot.web import HealthServer
@@ -29,13 +30,21 @@ async def main() -> None:
     await db.connect(config.mongo_uri, config.mongo_db_name)
     await health_server.start()
 
+    reminder_task: asyncio.Task | None = None
     try:
         await app.start()
         me = await app.get_me()
         logger.info("Bot started as @%s (id=%s)", me.username, me.id)
+        reminder_task = asyncio.create_task(expiry_reminder_loop(app))
         await idle()
     finally:
         logger.info("Shutting down bot...")
+        if reminder_task is not None:
+            reminder_task.cancel()
+            try:
+                await reminder_task
+            except asyncio.CancelledError:
+                pass
         try:
             await app.stop()
         except Exception:

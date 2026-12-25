@@ -37,10 +37,11 @@ HELP_TEXT = (
     "1. Tap **🔥 Most Popular Movies**, **🆕 Latest Updated Movies**, or **📁 Categories**.\n"
     "2. Or **send any movie name** directly (or use `/search <name>`) to search.\n"
     "3. Select any movie to view its poster, details, and **WATCH ONLINE** link.\n"
-    "4. Tap **Google Drive Direct Links**, **SERVER 01–06**, or **WEB-DL LINK** to get all final mirror links.\n\n"
+    "4. Tap **Google Drive Direct Links**, **SERVER 01–06**, or **WEB-DL LINK** to get mirror links.\n\n"
+    "💎 **Plans:** `/plan` • `/premium`\n\n"
     "🛠 **Admin Commands:**\n"
-    "• `/seturl https://new-domain.com` (or send the new URL in chat)\n"
-    "• `/log` — Download the bot log file"
+    "• `/seturl <url>` | `/log` | `/stats`\n"
+    "• `/addpremium <id> <days>` | `/removepremium <id>` | `/userinfo <id>`"
 )
 
 ABOUT_TEXT = (

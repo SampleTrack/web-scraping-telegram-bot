@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from bot.plans import PREMIUM_PLANS
 from bot.scraper.parser import ActionLink, CategoryItem, FinalLink, MovieItem
 
 MOVIES_PER_PAGE = 8
@@ -21,6 +22,7 @@ def home_keyboard() -> InlineKeyboardMarkup:
             [InlineKeyboardButton("🔥 Most Popular Movies", callback_data="nav:popular")],
             [InlineKeyboardButton("🆕 Latest Updated Movies", callback_data="nav:latest:0")],
             [InlineKeyboardButton("📁 Categories", callback_data="nav:cats:0")],
+            [InlineKeyboardButton("💎 Premium / My Plan", callback_data="nav:plan")],
             [
                 InlineKeyboardButton("ℹ️ About", callback_data="nav:about"),
                 InlineKeyboardButton("❓ Help", callback_data="nav:help"),
@@ -36,6 +38,48 @@ def back_home_keyboard(back_cb: str = "nav:home") -> InlineKeyboardMarkup:
         buttons.append(InlineKeyboardButton("⬅️ Back", callback_data=back_cb))
     buttons.append(InlineKeyboardButton("🏠 Home", callback_data="nav:home"))
     return InlineKeyboardMarkup([buttons])
+
+
+def plan_status_keyboard(is_premium: bool) -> InlineKeyboardMarkup:
+    action_text = "⭐ Renew / Extend Premium" if is_premium else "💎 Upgrade to Premium"
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton(action_text, callback_data="nav:premium")],
+            [InlineKeyboardButton("🏠 Home", callback_data="nav:home")],
+        ]
+    )
+
+
+def premium_plans_keyboard() -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for plan in PREMIUM_PLANS:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"{plan.badge} {plan.title} — {plan.stars} ⭐",
+                    callback_data=f"buy:{plan.plan_id}",
+                )
+            ]
+        )
+    rows.append(
+        [
+            InlineKeyboardButton("📊 My Plan", callback_data="nav:plan"),
+            InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
+        ]
+    )
+    return InlineKeyboardMarkup(rows)
+
+
+def upgrade_prompt_keyboard(back_cb: str = "nav:movie") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("💎 Upgrade to Premium (Telegram Stars)", callback_data="nav:premium")],
+            [
+                InlineKeyboardButton("⬅️ Back", callback_data=back_cb),
+                InlineKeyboardButton("🏠 Home", callback_data="nav:home"),
+            ],
+        ]
+    )
 
 
 def movie_list_keyboard(
@@ -122,7 +166,6 @@ def movie_detail_keyboard(
 
     for idx, action in enumerate(actions):
         if action.is_direct_link and "watch online" in action.label.lower():
-            # WATCH ONLINE is displayed as a clickable link in the caption text
             continue
 
         cb_data = f"act:{idx}"
@@ -132,7 +175,6 @@ def movie_detail_keyboard(
             else InlineKeyboardButton(f"⚡ {action.label}", callback_data=cb_data)
         )
 
-        # Pair SERVER buttons 2-per-row for a clean layout
         if "server" in action.label.lower():
             server_row.append(btn)
             if len(server_row) == 2:
@@ -160,20 +202,29 @@ def final_links_keyboard(
     links: list[FinalLink],
     *,
     back_cb: str = "nav:movie",
+    show_upgrade: bool = False,
 ) -> InlineKeyboardMarkup:
     """Build 2-column browser-open URL buttons for final scraped mirror links."""
     rows: list[list[InlineKeyboardButton]] = []
     current_row: list[InlineKeyboardButton] = []
 
     for link in links:
+        label = link.label
+        if not label.startswith(("🤖", "⚡", "☁️", "🌐")):
+            label = f"🌐 {label}"
         current_row.append(
-            InlineKeyboardButton(f"🌐 {_truncate(link.label, 24)}", url=link.url)
+            InlineKeyboardButton(_truncate(label, 26), url=link.url)
         )
         if len(current_row) == 2:
             rows.append(current_row)
             current_row = []
     if current_row:
         rows.append(current_row)
+
+    if show_upgrade:
+        rows.append(
+            [InlineKeyboardButton("💎 Get Direct Telegram Links (Premium)", callback_data="nav:premium")]
+        )
 
     rows.append(
         [

@@ -4,7 +4,7 @@ from pyrogram import Client, filters
 from pyrogram.types import CallbackQuery
 
 from bot.client import BotContext
-from bot.database import SessionRepository, SettingsRepository
+from bot.database import QuotaResult, SessionRepository, SettingsRepository, UserRepository
 from bot.handlers.errors import (
     handle_callback_error,
     safe_answer,
@@ -21,6 +21,7 @@ from bot.utils.keyboards import (
     home_keyboard,
     movie_detail_keyboard,
     movie_list_keyboard,
+    upgrade_prompt_keyboard,
 )
 
 
@@ -50,10 +51,23 @@ def _format_movie_caption(detail: MovieDetail) -> str:
     return caption
 
 
-def _format_final_links_text(movie_title: str, action_label: str, total_links: int) -> str:
+def _format_final_links_text(
+    movie_title: str,
+    action_label: str,
+    total_links: int,
+    quota: QuotaResult,
+) -> str:
+    if quota.is_premium:
+        status_line = "👑 **Premium Active** • Direct Telegram & Fast Links"
+    else:
+        status_line = (
+            f"📊 **Free Quota:** `{quota.used}/{quota.limit}` used today "
+            f"(`{quota.remaining}` left)"
+        )
     return (
         f"🎬 **{movie_title}**\n\n"
         f"⚡ **Opened:** `{action_label}`\n"
+        f"{status_line}\n"
         f"🔗 Choose a mirror link below ({total_links} available):"
     )
 
@@ -458,7 +472,25 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
 
             action = ActionLink(**raw_actions[idx])
             movie_title = (session.selections.get("movie_title") or {}).get("title", "Movie")
-            links = await ctx.scraper.get_final_links(action.url)
+
+            quota = await UserRepository.consume_daily_quota(user_id, ctx.config.free_daily_limit)
+            if not quota.allowed:
+                await safe_edit_or_send(
+                    query,
+                    "⛔ **Daily Free Limit Reached!**\n\n"
+                    f"📊 **Free Quota:** `{quota.used}/{quota.limit}` used today (`0` left).\n\n"
+                    "💎 Upgrade to **Premium** with Telegram Stars for **unlimited unlocks** "
+                    "and **direct Telegram File links**!",
+                    reply_markup=upgrade_prompt_keyboard("nav:movie"),
+                    prefer_caption=True,
+                )
+                return
+
+            if quota.is_premium:
+                links = await ctx.scraper.get_premium_final_links(action.url)
+            else:
+                links = await ctx.scraper.get_final_links(action.url)
+
             if not links:
                 await safe_edit_or_send(
                     query,
@@ -470,8 +502,12 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
 
             await safe_edit_or_send(
                 query,
-                _format_final_links_text(movie_title, action.label, len(links)),
-                reply_markup=final_links_keyboard(links, back_cb="nav:movie"),
+                _format_final_links_text(movie_title, action.label, len(links), quota),
+                reply_markup=final_links_keyboard(
+                    links,
+                    back_cb="nav:movie",
+                    show_upgrade=not quota.is_premium,
+                ),
                 prefer_caption=True,
             )
         except Exception as exc:

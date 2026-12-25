@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -257,3 +257,46 @@ def parse_link_page(html: str) -> list[FinalLink]:
         links.append(FinalLink(label=clean_host or "Download Link", url=href))
 
     return links
+
+
+def parse_gdflix_links(html: str, page_url: str) -> list[FinalLink]:
+    """Extract final download & Telegram File links from a gdflix mirror page."""
+    soup = _make_soup(html)
+    telegram_links: list[FinalLink] = []
+    direct_links: list[FinalLink] = []
+    other_links: list[FinalLink] = []
+    seen: set[str] = set()
+
+    for a in soup.find_all("a", href=True):
+        href_raw = a["href"].strip().replace("\r", "").replace("\n", "")
+        if not href_raw or href_raw.startswith("#"):
+            continue
+
+        label = _clean_text(a.get_text(" ", strip=True))
+        lower_label = label.lower()
+        if not label or "login" in lower_label or "join telegram" in lower_label:
+            continue
+
+        # Only pick action buttons or known download links
+        classes = " ".join(a.get("class") or [])
+        is_btn = "btn" in classes
+        is_known = any(
+            k in lower_label
+            for k in ("telegram", "direct server", "fast cloud", "terabox", "gofile", "drivebot", "pixeldrain", "instant")
+        )
+        if not (is_btn or is_known):
+            continue
+
+        full_url = urljoin(page_url, href_raw)
+        if not full_url.startswith(("http://", "https://")) or full_url in seen:
+            continue
+        seen.add(full_url)
+
+        if "telegram" in lower_label or "filesgram" in full_url.lower() or "t.me/" in full_url.lower():
+            telegram_links.append(FinalLink(label=f"🤖 {label}", url=full_url))
+        elif "direct" in lower_label or "instant" in lower_label or "drivebot" in lower_label:
+            direct_links.append(FinalLink(label=f"⚡ {label}", url=full_url))
+        else:
+            other_links.append(FinalLink(label=f"☁️ {label}", url=full_url))
+
+    return telegram_links + direct_links + other_links
