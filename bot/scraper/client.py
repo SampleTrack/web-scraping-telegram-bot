@@ -65,7 +65,7 @@ class ScraperClient:
         return self._client
 
     async def fetch_html_with_url(self, url: str) -> tuple[str, str]:
-        """Fetch raw HTML and final redirected URL, falling back to curl_cffi on 403/503."""
+        """Fetch raw HTML and final redirected URL, falling back to curl_cffi on Cloudflare/403."""
         client = await self._get_client()
         logger.debug("Fetching URL: %s", url)
         try:
@@ -77,7 +77,15 @@ class ScraperClient:
                     response=response,
                 )
             response.raise_for_status()
-            return response.text, str(response.url)
+            text = response.text
+            lower_text = text[:4000].lower()
+            if (
+                "just a moment..." in lower_text
+                or "cf-browser-verification" in lower_text
+                or "enable javascript and cookies" in lower_text
+            ):
+                raise RuntimeError("Cloudflare JS challenge detected")
+            return text, str(response.url)
         except Exception as httpx_exc:
             try:
                 from curl_cffi.requests import AsyncSession

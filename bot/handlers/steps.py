@@ -620,11 +620,34 @@ def register_step_handlers(app: Client, ctx: BotContext) -> None:
                 )
                 return
 
+            tg_links = [
+                link
+                for link in final_links
+                if link.label.startswith("🤖")
+                or "filesgram" in link.url.lower()
+                or "/tg/" in link.url.lower()
+                or "t.me/" in link.url.lower()
+            ]
+            text_lines = [
+                f"🎬 **{movie_title}**",
+                "",
+                f"⚡ **Mirror:** `{mirror.label}`",
+                f"👑 **Final Download Links ({len(final_links)}):**",
+            ]
+            if tg_links:
+                text_lines.append("")
+                text_lines.append("🤖 **Telegram Links:**")
+                for tg in tg_links:
+                    clean_name = tg.label.removeprefix("🤖").strip() or "Telegram File"
+                    text_lines.append(f"• **{clean_name}:** {tg.url}")
+
+            caption_text = "\n".join(text_lines)
+            if len(caption_text) > 1020:
+                caption_text = caption_text[:1017].rstrip() + "..."
+
             await safe_edit_or_send(
                 query,
-                f"🎬 **{movie_title}**\n\n"
-                f"⚡ **Mirror:** `{mirror.label}`\n"
-                f"👑 **Final Download Links ({len(final_links)}):**",
+                caption_text,
                 reply_markup=mirror_final_keyboard(final_links, back_cb="nav:mirrors"),
                 prefer_caption=True,
             )
